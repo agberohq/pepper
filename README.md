@@ -806,11 +806,12 @@ Storage backends:
 - **Metrics.** `pepper.WithMetrics(pepper.Prometheus())` emits counters and
   histograms; `pepper.WithMetrics(pepper.Noop())` keeps the plumbing with zero
   cost.
-- **Wire inspector.** `cmd/pepper` ships an inspector client (`pepper inspect <socket>`
-  with `--filter`/`--format json`) and `inspect.New(path)` is a working read-only
-  event tap — but the runtime does not feed it yet and `pepper.WithInspector` is
-  not wired, so treat it as a preview of the debugging workflow rather than a
-  feature you can turn on today.
+- **Wire inspector.** `cmd/pepper` ships the query/stream client (`pepper plugins`,
+  `pepper status`, `pepper process list|show`, `pepper metrics`, `pepper schema`,
+  `pepper inspect`, each with `--socket`, plus `--filter`/`--format` on `inspect`)
+  and `inspect.New(path)` is a working read-only event tap — but the runtime does
+  not feed it yet and `pepper.WithInspector` is not wired, so treat it as a
+  preview of the debugging workflow rather than a feature you can turn on today.
 
 - **Hooks.** Middleware around every invocation, globally, per group, or per
   capability:
@@ -1009,9 +1010,9 @@ The benchmark suite in `tests/benchmark_bench_test.go` covers all performance
 hotspots: router, coordination backends (memory, Redis, NATS), pending map,
 codec, bus, and blob manager. Use it to validate changes don't regress.
 
-The wire protocol is specified in [`_spec/pepper-spec.md`](_spec/pepper-spec.md)
-and [`_spec/pepper-spec-2.md`](_spec/pepper-spec-2.md) — envelope format, worker
-lifecycle, dispatch modes, worker mesh, blob semantics.
+The capability and plugin protocol is specified in [`docs/SPEC.md`](docs/SPEC.md)
+and worked through end to end in [`docs/TUTORIAL.md`](docs/TUTORIAL.md) —
+envelope format, worker lifecycle, dispatch modes, discovery, invocation contracts.
 
 ## Development
 

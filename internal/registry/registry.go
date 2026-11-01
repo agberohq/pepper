@@ -4,7 +4,10 @@
 package registry
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -18,11 +21,28 @@ type Registry struct {
 	mu    sync.RWMutex
 	caps  map[string]*Spec
 	coord coord.Store // nil = single-node, no coord
+
+	// ownership maps plugin name → set of capability names it owns
+	ownership map[string]map[string]bool
+
+	// started tracks whether Start() has been called
+	started bool
 }
 
 // New returns an empty Registry.
 func New() *Registry {
-	return &Registry{caps: make(map[string]*Spec)}
+	return &Registry{
+		caps:      make(map[string]*Spec),
+		ownership: make(map[string]map[string]bool),
+	}
+}
+
+// SetStarted marks the registry as started. After this point,
+// Remove() will fail to prevent live unregistration.
+func (r *Registry) SetStarted() {
+	r.mu.Lock()
+	r.started = true
+	r.mu.Unlock()
 }
 
 // Add registers a capability. Returns error if already registered.
@@ -36,6 +56,118 @@ func (r *Registry) Add(spec *Spec) error {
 	r.mu.Unlock()
 	r.publishCap(spec)
 	return nil
+}
+
+// AddWithOwner registers a capability and tracks which plugin owns it.
+// This enables batch removal of all capabilities from a plugin.
+func (r *Registry) AddWithOwner(pluginName string, spec *Spec) error {
+	r.mu.Lock()
+	if _, exists := r.caps[spec.Name]; exists {
+		r.mu.Unlock()
+		return fmt.Errorf("pepper/registry: capability %q already registered", spec.Name)
+	}
+	r.caps[spec.Name] = spec
+	if r.ownership[pluginName] == nil {
+		r.ownership[pluginName] = make(map[string]bool)
+	}
+	r.ownership[pluginName][spec.Name] = true
+	r.mu.Unlock()
+	r.publishCap(spec)
+	return nil
+}
+
+// Remove unregisters a capability. Only allowed before Start().
+func (r *Registry) Remove(name string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.started {
+		return fmt.Errorf("pepper/registry: cannot remove capability %q after Start()", name)
+	}
+
+	if _, exists := r.caps[name]; !exists {
+		return fmt.Errorf("pepper/registry: capability %q not found", name)
+	}
+
+	delete(r.caps, name)
+
+	// Remove from ownership tracking
+	for plugin, caps := range r.ownership {
+		delete(caps, name)
+		if len(caps) == 0 {
+			delete(r.ownership, plugin)
+		}
+	}
+
+	r.publishCapUnloaded(name)
+	return nil
+}
+
+// RemovePlugin removes all capabilities owned by a plugin.
+// Only allowed before Start().
+func (r *Registry) RemovePlugin(pluginName string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if r.started {
+		return fmt.Errorf("pepper/registry: cannot remove plugin %q after Start()", pluginName)
+	}
+
+	caps, exists := r.ownership[pluginName]
+	if !exists || len(caps) == 0 {
+		return fmt.Errorf("pepper/registry: plugin %q not found", pluginName)
+	}
+
+	for name := range caps {
+		delete(r.caps, name)
+		r.publishCapUnloaded(name)
+	}
+	delete(r.ownership, pluginName)
+	return nil
+}
+
+// TransactionalAdd registers multiple capabilities atomically.
+// If any Add fails, all previously added specs are rolled back.
+func (r *Registry) TransactionalAdd(pluginName string, specs []*Spec) error {
+	r.mu.Lock()
+
+	// Check for conflicts first
+	var toAdd []*Spec
+	for _, spec := range specs {
+		if _, exists := r.caps[spec.Name]; exists {
+			r.mu.Unlock()
+			// Rollback any already-added specs
+			return fmt.Errorf("pepper/registry: capability %q already registered", spec.Name)
+		}
+		toAdd = append(toAdd, spec)
+	}
+
+	// All clear — add them
+	for _, spec := range toAdd {
+		r.caps[spec.Name] = spec
+		if r.ownership[pluginName] == nil {
+			r.ownership[pluginName] = make(map[string]bool)
+		}
+		r.ownership[pluginName][spec.Name] = true
+	}
+
+	r.mu.Unlock()
+
+	// Publish outside the lock
+	for _, spec := range toAdd {
+		r.publishCap(spec)
+	}
+
+	return nil
+}
+
+// Fingerprint computes a hash of a spec for idempotency checking.
+func Fingerprint(spec *Spec) string {
+	h := sha256.New()
+	io.WriteString(h, spec.Name)
+	io.WriteString(h, spec.Source)
+	io.WriteString(h, spec.Version)
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // Get returns the Spec for a capability name, or nil if not found.
@@ -96,6 +228,7 @@ func (r *Registry) Schema(name string) (*Schema, error) {
 		Version:      spec.Version,
 		Groups:       spec.Groups,
 		Runtime:      string(spec.Runtime),
+		Description:  spec.Description,
 		InputSchema:  spec.InputSchema,
 		OutputSchema: spec.OutputSchema,
 	}, nil
@@ -118,6 +251,7 @@ outer:
 			Version:      spec.Version,
 			Groups:       spec.Groups,
 			Runtime:      string(spec.Runtime),
+			Description:  spec.Description,
 			InputSchema:  spec.InputSchema,
 			OutputSchema: spec.OutputSchema,
 		})

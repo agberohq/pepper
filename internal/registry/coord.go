@@ -55,6 +55,16 @@ func (r *Registry) publishCap(spec *Spec) {
 	_ = r.coord.Publish(context.Background(), "pepper:cap:"+spec.Name, data)
 }
 
+// publishCapUnloaded removes a capability from coord so other nodes can forget it.
+func (r *Registry) publishCapUnloaded(name string) {
+	if r.coord == nil {
+		return
+	}
+	key := capKey(name)
+	_ = r.coord.Delete(context.Background(), key)
+	_ = r.coord.Publish(context.Background(), "pepper:cap:"+name, nil)
+}
+
 // RemoteCaps returns capabilities registered on other nodes (coord-only, not local).
 func (r *Registry) RemoteCaps() ([]Schema, error) {
 	r.mu.RLock()

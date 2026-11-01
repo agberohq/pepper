@@ -23,6 +23,10 @@ type Spec struct {
 	Name    string
 	Version string
 
+	// Description is a human-readable description of what this capability does.
+	// Populated from pepper:description headers, describe-flag protocol, or MCP tools/list.
+	Description string
+
 	// Execution
 	Runtime  Runtime
 	Source   string // script path, HTTP URL, CLI command, or "" for Go workers

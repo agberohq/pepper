@@ -129,6 +129,7 @@ func (p *Pepper) Start(ctx context.Context) error {
 		return nil
 	}
 	p.logger.Info("starting pepper runtime")
+	p.reg.SetStarted()
 	if err := p.bootRuntime(ctx); err != nil {
 		p.logger.Fields("error", err).Error("failed to start pepper runtime")
 		return fmt.Errorf("pepper: start: %w", err)

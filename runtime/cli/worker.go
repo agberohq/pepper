@@ -49,9 +49,12 @@ func NewBusWorker(
 	log *ll.Logger,
 ) *BusWorker {
 	return &BusWorker{
-		id:        workerID,
-		capName:   capName,
-		runner:    NewRunner(spec, "", blobMgr, blobTTL),
+		id:      workerID,
+		capName: capName,
+		runner: NewRunner(spec, "", blobMgr, blobTTL,
+			WithCapName(capName),
+			WithCodec(c),
+		),
 		groups:    groups,
 		bus:       b,
 		codec:     c,

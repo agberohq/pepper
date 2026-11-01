@@ -135,13 +135,44 @@ type Runner struct {
 	tmpDir  string
 	blobs   *blob.Manager
 	blobTTL time.Duration
+	capName string // capability name for PEPPER_CAP_NAME and {cap}
+	execDir string // directory of the executable for relative WorkDir resolution
+	codec   Codec  // codec for msgpack stdin/stdout
+}
+
+// Codec is a marshal/unmarshal pair for msgpack serialization.
+type Codec interface {
+	Marshal(v any) ([]byte, error)
+	Unmarshal(data []byte, v any) error
+}
+
+// RunnerOption configures a Runner.
+type RunnerOption func(*Runner)
+
+// WithCapName sets the capability name for PEPPER_CAP_NAME and {cap} placeholder.
+func WithCapName(name string) RunnerOption {
+	return func(r *Runner) { r.capName = name }
+}
+
+// WithExecDir sets the executable directory for relative WorkDir resolution.
+func WithExecDir(dir string) RunnerOption {
+	return func(r *Runner) { r.execDir = dir }
+}
+
+// WithCodec sets the codec for msgpack serialization.
+func WithCodec(c Codec) RunnerOption {
+	return func(r *Runner) { r.codec = c }
 }
 
 // NewRunner creates a Runner for the given spec.
 // blobMgr may be nil — if set, OutputTempFile results are registered as
 // zero-copy BlobRefs instead of being read fully into memory.
-func NewRunner(spec CMDSpec, tmpDir string, blobMgr *blob.Manager, blobTTL time.Duration) *Runner {
-	return &Runner{spec: spec, tmpDir: tmpDir, blobs: blobMgr, blobTTL: blobTTL}
+func NewRunner(spec CMDSpec, tmpDir string, blobMgr *blob.Manager, blobTTL time.Duration, opts ...RunnerOption) *Runner {
+	r := &Runner{spec: spec, tmpDir: tmpDir, blobs: blobMgr, blobTTL: blobTTL}
+	for _, o := range opts {
+		o(r)
+	}
+	return r
 }
 
 // Run executes the CLI tool with the given inputs and returns the result.
@@ -179,16 +210,48 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 	// Build command with substituted args
 	args := r.substituteArgs(in, inputPath, outputPath)
 	cmd := exec.CommandContext(ctx, r.spec.Command, args...) //nolint:gosec
-	cmd.Dir = r.spec.WorkDir
-	cmd.Env = append(os.Environ(), r.spec.Env...)
+
+	// Resolve WorkDir: relative paths are resolved against the executable's directory
+	if r.spec.WorkDir != "" && r.execDir != "" {
+		if !filepath.IsAbs(r.spec.WorkDir) {
+			cmd.Dir = filepath.Join(r.execDir, r.spec.WorkDir)
+		} else {
+			cmd.Dir = r.spec.WorkDir
+		}
+	} else {
+		cmd.Dir = r.spec.WorkDir
+	}
+
+	// Set environment variables including PEPPER_CAP_NAME
+	env := append(os.Environ(), r.spec.Env...)
+	if r.capName != "" {
+		env = append(env, "PEPPER_CAP_NAME="+r.capName)
+	}
+	cmd.Env = env
 
 	// Set up stdin for stdin-mode inputs
-	if r.spec.InputMode == InputJSONStdin {
+	switch r.spec.InputMode {
+	case InputJSONStdin:
 		data, err := json.Marshal(in)
 		if err != nil {
 			return nil, fmt.Errorf("cli.Run: marshal stdin: %w", err)
 		}
 		cmd.Stdin = bytes.NewReader(data)
+	case InputMsgPackStdin:
+		if r.codec != nil {
+			data, err := r.codec.Marshal(in)
+			if err != nil {
+				return nil, fmt.Errorf("cli.Run: msgpack marshal stdin: %w", err)
+			}
+			cmd.Stdin = bytes.NewReader(data)
+		} else {
+			// Fallback to JSON if no codec
+			data, err := json.Marshal(in)
+			if err != nil {
+				return nil, fmt.Errorf("cli.Run: marshal stdin: %w", err)
+			}
+			cmd.Stdin = bytes.NewReader(data)
+		}
 	}
 
 	// Execute
@@ -276,6 +339,18 @@ func (r *Runner) parseOutput(stdout []byte, outputPath string, in map[string]any
 		}
 		return result, nil
 
+	case OutputMsgPackOut:
+		if r.codec != nil {
+			var result map[string]any
+			if err := r.codec.Unmarshal(stdout, &result); err != nil {
+				return nil, fmt.Errorf("cli.Run: parse msgpack stdout: %w (output: %s)",
+					err, truncate(string(stdout), 256))
+			}
+			return result, nil
+		}
+		// Fallback: return raw bytes
+		return map[string]any{"stdout": stdout}, nil
+
 	default:
 		return map[string]any{"stdout": stdout}, nil
 	}
@@ -286,6 +361,10 @@ func (r *Runner) substituteArgs(in map[string]any, inputPath, outputPath string)
 	for i, arg := range r.spec.Args {
 		arg = strings.ReplaceAll(arg, "{input}", inputPath)
 		arg = strings.ReplaceAll(arg, "{output}", outputPath)
+		// Substitute {cap} with the capability name
+		if r.capName != "" {
+			arg = strings.ReplaceAll(arg, "{cap}", r.capName)
+		}
 		// Substitute any {field_name} with the corresponding input field
 		for k, v := range in {
 			placeholder := "{" + k + "}"

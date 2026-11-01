@@ -3,6 +3,7 @@ package pepper
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/agberohq/pepper/internal/registry"
@@ -131,9 +132,9 @@ func TestScriptOptions(t *testing.T) {
 	}
 }
 
-// TestDirBuildSpecs_MixedExtensions verifies that Dir correctly identifies
+// TestAttachBuildSpecs_MixedExtensions verifies that Attach correctly identifies
 // Python, Julia, and Node capabilities in a mixed directory.
-func TestDirBuildSpecs_MixedExtensions(t *testing.T) {
+func TestAttachBuildSpecs_MixedExtensions(t *testing.T) {
 	tmp := t.TempDir()
 
 	// Create mixed capability files
@@ -156,7 +157,10 @@ func TestDirBuildSpecs_MixedExtensions(t *testing.T) {
 	for name := range files {
 		full := filepath.Join(tmp, filepath.FromSlash(name))
 		os.MkdirAll(filepath.Dir(full), 0o755)
-		os.WriteFile(full, []byte("# pepper:name = "+name), 0o644)
+		// Header names are capability names, not paths: "sub/classify.py" →
+		// "sub.classify". A slash is rejected by the name grammar.
+		capName := strings.ReplaceAll(strings.TrimSuffix(name, filepath.Ext(name)), "/", ".")
+		os.WriteFile(full, []byte("# pepper:name = "+capName), 0o644)
 	}
 	for _, name := range skipFiles {
 		os.WriteFile(filepath.Join(tmp, name), []byte("skip"), 0o644)
@@ -164,9 +168,9 @@ func TestDirBuildSpecs_MixedExtensions(t *testing.T) {
 	os.MkdirAll(filepath.Join(tmp, "node_modules", "some-pkg"), 0o755)
 	os.WriteFile(filepath.Join(tmp, "node_modules", "some-pkg", "index.js"), []byte("// node module"), 0o644)
 
-	specs, err := Dir(tmp).buildSpecs()
+	specs, err := Attach(tmp).buildSpecs()
 	if err != nil {
-		t.Fatalf("Dir.buildSpecs: %v", err)
+		t.Fatalf("Attach.buildSpecs: %v", err)
 	}
 
 	if len(specs) != len(files) {
@@ -188,32 +192,32 @@ func TestDirBuildSpecs_MixedExtensions(t *testing.T) {
 	}
 }
 
-// TestDirSkipsNodeModules verifies that node_modules is never walked.
-func TestDirSkipsNodeModules(t *testing.T) {
+// TestAttachSkipsNodeModules verifies that node_modules is never walked.
+func TestAttachSkipsNodeModules(t *testing.T) {
 	tmp := t.TempDir()
 	os.MkdirAll(filepath.Join(tmp, "node_modules", "pkg"), 0o755)
 	os.WriteFile(filepath.Join(tmp, "node_modules", "pkg", "index.js"), []byte("// pkg"), 0o644)
 	os.WriteFile(filepath.Join(tmp, "real.js"), []byte("// real cap"), 0o644)
 
-	specs, err := Dir(tmp).buildSpecs()
+	specs, err := Attach(tmp).buildSpecs()
 	if err != nil {
-		t.Fatalf("Dir.buildSpecs: %v", err)
+		t.Fatalf("Attach.buildSpecs: %v", err)
 	}
 	if len(specs) != 1 {
 		t.Errorf("got %d specs, want 1 (node_modules should be skipped): %v", len(specs), specNames(specs))
 	}
 }
 
-// TestDirGroupsPropagated verifies that Dir.Groups applies to all discovered specs.
-func TestDirGroupsPropagated(t *testing.T) {
+// TestAttachGroupsPropagated verifies that Attach.Groups applies to all discovered specs.
+func TestAttachGroupsPropagated(t *testing.T) {
 	tmp := t.TempDir()
 	os.WriteFile(filepath.Join(tmp, "a.py"), []byte(""), 0o644)
 	os.WriteFile(filepath.Join(tmp, "b.jl"), []byte(""), 0o644)
 	os.WriteFile(filepath.Join(tmp, "c.js"), []byte(""), 0o644)
 
-	specs, err := Dir(tmp).Groups("gpu", "fast").buildSpecs()
+	specs, err := Attach(tmp).Groups("gpu", "fast").buildSpecs()
 	if err != nil {
-		t.Fatalf("Dir.buildSpecs: %v", err)
+		t.Fatalf("Attach.buildSpecs: %v", err)
 	}
 	for _, s := range specs {
 		if len(s.Groups) != 2 || s.Groups[0] != "gpu" {

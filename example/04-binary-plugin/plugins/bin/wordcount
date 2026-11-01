@@ -1,0 +1,48 @@
+#!/bin/sh
+# A Pepper plugin that needs no build step.
+#
+# `--pepper` describes it (the describe protocol), and calling it with the
+# capability name runs the work. stdin/stdout carry JSON.
+#
+# This is deliberately naive JSON handling — a real plugin would use a JSON
+# library. It is here to show the contract, not to be a word counter.
+set -eu
+
+case "${1:-}" in
+--pepper)
+	cat <<'JSON'
+{
+  "protocol": 1,
+  "name": "wordcount.plugin",
+  "version": "1.0.0",
+  "description": "Shell plugin used by example 04",
+  "capabilities": [
+    {
+      "name": "text.wordcount",
+      "version": "1.0.0",
+      "description": "Count words in a piece of text",
+      "invocation": {
+        "args": ["{cap}"],
+        "input": "json-stdin",
+        "output": "json-stdout"
+      }
+    }
+  ]
+}
+JSON
+	;;
+text.wordcount)
+	payload=$(cat)
+	text=$(printf '%s' "$payload" |
+		sed -n 's/.*"text"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+	words=0
+	if [ -n "$text" ]; then
+		words=$(printf '%s\n' "$text" | wc -w | tr -d ' ')
+	fi
+	printf '{"words":%s}\n' "$words"
+	;;
+*)
+	echo "wordcount: unknown capability '${1:-}'" >&2
+	exit 2
+	;;
+esac

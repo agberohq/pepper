@@ -1,0 +1,129 @@
+name: Release
+
+# Tag-driven: `make release` creates and pushes the tag, this workflow builds
+# the binaries for it. Kept separate from go.yml on purpose — CI runs on every
+# push to main, publishing should only happen on a tag.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  # Package that owns the CLI's version variable (see cmd/pepper/internal/cli).
+  VERSION_PKG: github.com/agberohq/pepper/cmd/pepper/internal/cli
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python deps
+        run: pip install msgpack
+
+      - name: Vet
+        run: go vet ./...
+
+      # Rust capability tests self-skip without cargo; the tagged commit already
+      # went through the full CI matrix (including cargo) before it was tagged.
+      - name: Test
+        run: go test -count=1 -timeout 300s ./...
+
+  build:
+    name: build (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: test
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        env:
+          CGO_ENABLED: "0"
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          out="pepper_${GITHUB_REF_NAME}_${GOOS}_${GOARCH}"
+          ext=""
+          [ "$GOOS" = "windows" ] && ext=".exe"
+
+          mkdir -p "dist/$out"
+          go build -trimpath \
+            -ldflags "-s -w -X ${VERSION_PKG}.version=${version}" \
+            -o "dist/$out/pepper${ext}" ./cmd/pepper
+          cp README.md LICENSE "dist/$out/"
+
+          if [ "$GOOS" = "windows" ]; then
+            (cd dist && zip -qr "${out}.zip" "$out")
+            archive="${out}.zip"
+          else
+            (cd dist && tar -czf "${out}.tar.gz" "$out")
+            archive="${out}.tar.gz"
+          fi
+          rm -rf "dist/$out"
+
+          (cd dist && sha256sum "$archive" > "${out}.sha256")
+          echo "built $archive"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pepper-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Show assets
+        run: ls -lh dist
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          extra=""
+          # v1.2.3-rc1 and friends become pre-releases.
+          case "$GITHUB_REF_NAME" in *-*) extra="--prerelease" ;; esac
+
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "pepper $GITHUB_REF_NAME" \
+            --generate-notes \
+            $extra

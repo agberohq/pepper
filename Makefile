@@ -2,7 +2,7 @@
 .PHONY: all test go-test go-test-unit go-real go-real-smoke go-real-whisper \
         go-real-pipeline go-real-recycle go-real-cli go-real-song \
         python-test python-test-unit python-setup \
-        check-services python-setup-real clean
+        check-services python-setup-real clean release release-dry
 
 PYTHON_DIR := runtime/python
 VENV        := .venv
@@ -269,6 +269,60 @@ check-services:
 		| grep -i whisper \
 		| sed 's/^/  cached: /' \
 		|| echo "  (no Whisper models cached yet)"
+
+# ─── Release ──────────────────────────────────────────────────────────────────
+# Cuts a version tag. Pushing the tag is what triggers the release workflow
+# (.github/workflows/release.yml), which builds and publishes the binaries.
+#
+#   make release                patch bump   (0.0.0 → 0.0.1)
+#   make release BUMP=minor     minor bump   (0.0.1 → 0.1.0)
+#   make release BUMP=major     major bump   (0.0.1 → 1.0.0)
+#   make release TAG=v1.2.3     explicit version, no bump
+#   make release-dry            show what would happen, change nothing
+#
+# Refuses a dirty tree, runs the Go test suite first, and will not reuse a tag.
+# Needs sed/awk, so run it from macOS or Linux, not from a Windows shell.
+
+LAST_TAG ?= $(shell git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || echo v0.0.0)
+BUMP     ?= patch
+
+# v1.2.3 bumped by patch|minor|major → v1.2.4 | v1.3.0 | v2.0.0
+define bump_version
+$(shell echo "$(1)" | sed 's/^v//' | awk -v b="$(2)" -F. '{ \
+	maj = $$1 + 0; min = $$2 + 0; pat = $$3 + 0; \
+	if (b == "major")      { maj++; min = 0; pat = 0 } \
+	else if (b == "minor") { min++; pat = 0 } \
+	else                   { pat++ } \
+	printf "v%d.%d.%d", maj, min, pat }')
+endef
+
+RELEASE_VERSION := $(if $(TAG),$(TAG),$(call bump_version,$(LAST_TAG),$(BUMP)))
+
+release-dry:
+	@echo "last tag : $(LAST_TAG)"
+	@echo "bump     : $(BUMP)"
+	@echo "next     : $(RELEASE_VERSION)"
+	@echo "(dry run — nothing tagged)"
+
+release:
+	@case "$(BUMP)" in patch|minor|major) ;; \
+		*) echo "BUMP must be patch, minor or major (got '$(BUMP)')"; exit 2 ;; esac
+	@test -z "$$(git status --porcelain --untracked-files=no)" || { \
+		echo "uncommitted changes — commit or stash first:"; \
+		git status --short --untracked-files=no; exit 1; }
+	@untracked=$$(git status --porcelain | grep '^??' || true); \
+		if [ -n "$$untracked" ]; then \
+			echo "note: untracked files are not part of the tag:"; \
+			echo "$$untracked" | sed 's/^/  /'; fi
+	@if git rev-parse -q --verify "refs/tags/$(RELEASE_VERSION)" >/dev/null; then \
+		echo "tag $(RELEASE_VERSION) already exists"; exit 1; fi
+	@branch=$$(git rev-parse --abbrev-ref HEAD); \
+		[ "$$branch" = "main" ] || echo "note: on '$$branch', not main"
+	@echo "releasing $(LAST_TAG) → $(RELEASE_VERSION)"
+	@$(MAKE) --no-print-directory go-test
+	@git tag -a "$(RELEASE_VERSION)" -m "pepper $(RELEASE_VERSION)"
+	@git push origin "$(RELEASE_VERSION)"
+	@echo "pushed $(RELEASE_VERSION) — release.yml is building the binaries"
 
 # ─── Cleanup ──────────────────────────────────────────────────────────────────
 clean:

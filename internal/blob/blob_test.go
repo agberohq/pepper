@@ -340,3 +340,39 @@ func TestReaperDeletesExpiredBlob(t *testing.T) {
 		t.Errorf("Len = %d after TTL expiry, want 0", m.Len())
 	}
 }
+
+func TestScanOrphansOlderThanHonoursHostTTL(t *testing.T) {
+	// The orphan cutoff follows the configured blob lifetime, not a fixed
+	// constant, so a recent crash still counts and cleans up.
+	dir := t.TempDir()
+	reaper := jack.NewReaper(0,
+		jack.ReaperWithShards(4),
+		jack.ReaperWithHandler(func(_ context.Context, _ string) {}),
+	)
+	t.Cleanup(reaper.Stop)
+	m, _ := NewManager(dir, reaper)
+
+	// 3h stale, 2h TTL → counted and removed.
+	orphanPath := filepath.Join(dir, FilePrefix+"crash01.dat")
+	os.WriteFile(orphanPath, []byte("crashed"), 0600)
+	stale := time.Now().Add(-3 * time.Hour)
+	os.Chtimes(orphanPath, stale, stale)
+
+	// 5m old, 2h TTL → within a live blob's window, kept.
+	freshPath := filepath.Join(dir, FilePrefix+"potential.dat")
+	os.WriteFile(freshPath, []byte("might-be-live"), 0600)
+
+	n, err := m.ScanOrphansOlderThan(2 * time.Hour)
+	if err != nil {
+		t.Fatalf("ScanOrphansOlderThan: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("removed %d files, want 1 (the 1h-stale orphan)", n)
+	}
+	if _, err := os.Stat(orphanPath); !os.IsNotExist(err) {
+		t.Error("stale orphan should be deleted")
+	}
+	if _, err := os.Stat(freshPath); os.IsNotExist(err) {
+		t.Error("file newer than TTL must be kept")
+	}
+}

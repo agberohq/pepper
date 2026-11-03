@@ -133,11 +133,17 @@ func (m *Manager) Reap(blobID string) {
 }
 
 func (m *Manager) ScanOrphans() (int, error) {
+	return m.ScanOrphansOlderThan(OrphanMaxAge)
+}
+
+// ScanOrphansOlderThan removes and counts untracked blob files older than
+// maxAge. Callers pass the configured blob lifetime rather than the default.
+func (m *Manager) ScanOrphansOlderThan(maxAge time.Duration) (int, error) {
 	entries, err := os.ReadDir(m.dir)
 	if err != nil {
 		return 0, fmt.Errorf("blob.ScanOrphans: %w", err)
 	}
-	cutoff := time.Now().Add(-OrphanMaxAge)
+	cutoff := time.Now().Add(-maxAge)
 	removed := 0
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), FilePrefix) {

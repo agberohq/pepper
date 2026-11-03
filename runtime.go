@@ -167,10 +167,12 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 	}
 	rt.blob = bm
 	// Orphans left on disk by a crashed process are the only leaks we can see.
+	// Age them out on the configured blob lifetime, not a fixed constant.
 	if p.cfg.Metrics != nil {
-		if orphans, err := bm.ScanOrphans(); err == nil && orphans > 0 {
+		ttl := p.blobTTL()
+		if orphans, err := bm.ScanOrphansOlderThan(ttl); err == nil && orphans > 0 {
 			p.cfg.Metrics.Counter(metrics.MetricBlobsLeaked, int64(orphans), nil)
-			p.logger.Fields("orphans", orphans).Warn("deleted orphaned blobs left by a previous process")
+			p.logger.Fields("orphans", orphans, "ttl", ttl.String()).Warn("deleted orphaned blobs left by a previous process")
 		}
 	}
 
@@ -460,7 +462,13 @@ func (p *Pepper) routeResponse(data []byte) {
 	}
 
 	msgType := envelope.Type(env.MsgType())
-	latency := p.responseLatency(corrID)
+	// Only a terminal frame ends the request: res_chunk arrives before the final
+	// res, and cb_req reuses the outer corrID (pepper.call() sends it).
+	var latency time.Duration
+	switch msgType {
+	case envelope.MsgRes, envelope.MsgErr:
+		latency = p.responseLatency(corrID)
+	}
 
 	switch msgType {
 	case envelope.MsgRes:
@@ -478,7 +486,8 @@ func (p *Pepper) routeResponse(data []byte) {
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.Fail(corrID, &WorkerError{Code: env.Code(), Message: env.Message()})
 	case envelope.MsgResChunk:
-		p.tapResponse(env, len(env.Payload()), 0, "")
+		// First-chunk latency: keep the dispatch entry for the final res.
+		p.tapResponse(env, len(env.Payload()), latency, "")
 		p.pending.Chunk(corrID, pending.Response{Payload: env.Payload(), WorkerID: env.WorkerID()})
 	case envelope.MsgResEnd:
 		p.rt.reqReaper.Remove(corrID)

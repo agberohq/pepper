@@ -6,20 +6,29 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-3776AB)](runtime/python/pyproject.toml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-**The polyglot capability runtime for ML and LLM workloads.**
+**Any code, in any language, one call by name.**
 
-Pepper turns Python scripts, Rust and Julia code, Node.js modules, CLI binaries, HTTP/LLM
-APIs, MCP servers, and plain Go functions into one thing: a **capability you call
-by name**. Every call travels as a MsgPack envelope over a message bus, so
-routing, deadlines, retries, streaming, backpressure, and observability are
-implemented once in the router — not again in every wrapper.
+Pepper is the polyglot capability runtime for Go applications. It exists for
+the deployment pattern that needs it: orchestration in Go, while the code that
+does the real work is a Python model, a Julia solver, a Rust crate, or a native
+CLI tool like `ffmpeg`. Teams usually bridge that gap with REST/gRPC wrappers
+and hand-rolled containers, then re-implement retries, streaming and monitoring
+in every wrapper — and they drift apart.
+
+Pepper turns all of it — Python scripts, Rust and Julia code, Node.js modules,
+CLI binaries, HTTP/LLM APIs, MCP servers, and plain Go functions — into the
+same thing: a **capability you call by name** over a message bus. ML and LLM
+workloads are a major (but not the only) target; unrelated native tools work
+just as well. Routing, deadlines, retries, streaming, backpressure, poison-pill
+detection, and observability are implemented once at the router.
 
 - **One call surface.** `pepper.Call[Out]{Cap: "face.embed"}.Bind(pp).Do(ctx)`
-  works whether the handler is a Go closure, a Python class, an `ffprobe`
-  subprocess, or `api.openai.com`.
-- **Large payloads without base64.** Blobs are written to shared-memory-backed
-  files and passed by reference; Python memory-maps the same bytes instead of
-  receiving a copy.
+  works whether the handler is a Go closure, a Python class, an `ffmpeg`
+  invocation, or `api.openai.com`.
+- **Large payloads without base64.** Base64 inflates payloads by ~33%; blobs
+  skip it. Bytes are written once and passed by reference — in shared memory on
+  Linux — so Python and Rust can map the same file without receiving a copy
+  (see the blob caveats below for macOS/Windows).
 - **Local first, cluster later.** Single node with zero external services by
   default. Point it at Redis or NATS when you need more nodes.
 

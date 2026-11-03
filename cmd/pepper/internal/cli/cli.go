@@ -56,8 +56,9 @@ func Run() {
 
 	// --- Global flags ---
 	socket := defaultSocket
-	parser.String(&socket, "s", "socket", "Inspector address: auto | unix:///path | /path | tcp://host:port\n"+
-		"(discovery via mesh | name@<name> | redis:// | nats:// is planned)")
+	parser.String(&socket, "s", "socket", "Inspector address: auto | mesh | name@<name> |\n"+
+		"unix:///path | /path | tcp://host:port | tcp://[::1]:port | redis:// | nats://\n"+
+		"(credentialed DSNs belong in PEPPER_SOCKET / PEPPER_MESH, not shell history)")
 
 	// --- Subcommands ---
 

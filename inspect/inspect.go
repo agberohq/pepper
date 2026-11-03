@@ -340,8 +340,10 @@ func (ins *Inspector) handleClient(conn net.Conn) {
 	ins.clients[conn] = c
 	ins.mu.Unlock()
 
-	// Write a welcome line
-	_, _ = fmt.Fprintf(conn, "# pepper inspector — %s\n", time.Now().Format(time.RFC3339))
+	// A human welcome line would break `pepper inspect --format json | jq`.
+	if c.format != "json" {
+		_, _ = fmt.Fprintf(conn, "# pepper inspector — %s\n", time.Now().Format(time.RFC3339))
+	}
 
 	// Keep alive — wait for disconnect
 	discard := make([]byte, 1)

@@ -8,6 +8,7 @@ import (
 	"github.com/agberohq/pepper/internal/bus"
 	"github.com/agberohq/pepper/internal/codec"
 	"github.com/agberohq/pepper/internal/envelope"
+	"github.com/agberohq/pepper/internal/metrics"
 	"github.com/agberohq/pepper/internal/pending"
 )
 
@@ -48,6 +49,10 @@ func (s *BidiStream[In, Out]) Write(chunk In) error {
 	if err != nil {
 		return err
 	}
+	if s.pp.cfg.Metrics != nil {
+		s.pp.cfg.Metrics.Counter(metrics.MetricStreamsChunks, 1, nil)
+		s.pp.cfg.Metrics.Counter(metrics.MetricStreamsBytes, int64(len(payload)), nil)
+	}
 	return s.pp.rt.bus.Publish(bus.TopicStream(s.streamID), data)
 }
 
@@ -55,6 +60,9 @@ func (s *BidiStream[In, Out]) Write(chunk In) error {
 func (s *BidiStream[In, Out]) CloseInput() error {
 	if s.closed.Swap(true) {
 		return nil
+	}
+	if s.pp != nil && s.pp.cfg.Metrics != nil {
+		s.pp.cfg.Metrics.Gauge(metrics.MetricStreamsActive, float64(s.pp.streamsActive.Add(-1)), nil)
 	}
 	msg := envelope.StreamClose{
 		ProtoVer: envelope.ProtoVer,

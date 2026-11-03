@@ -27,3 +27,16 @@ func (m *Multi) Histogram(name string, val float64, tags map[string]string) {
 		s.Histogram(name, val, tags)
 	}
 }
+
+// Snapshot merges the snapshots of every child sink that can report one. Sinks
+// that cannot (a plain Prometheus exporter, for instance) are skipped.
+func (m *Multi) Snapshot() []Sample {
+	var out []Sample
+	for _, s := range m.sinks {
+		if sn, ok := s.(Snapshotter); ok {
+			out = append(out, sn.Snapshot()...)
+		}
+	}
+	sortSamples(out)
+	return out
+}

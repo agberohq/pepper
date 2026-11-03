@@ -26,7 +26,6 @@ const (
 	MetricRequestsInflight    = "pepper.requests.inflight"
 	MetricRequestsLatencyMs   = "pepper.requests.latency_ms"
 	MetricRequestsWorkerLatMs = "pepper.requests.worker_latency_ms"
-	MetricRequestsQueueDepth  = "pepper.requests.queue_depth"
 	MetricRequestsRetries     = "pepper.requests.retries"
 	MetricRequestsHops        = "pepper.requests.hops"
 	MetricRequestsDelivery    = "pepper.requests.delivery_count"
@@ -56,9 +55,8 @@ const (
 	MetricPipelineErrors     = "pepper.pipeline.errors"
 
 	// Groups
-	MetricGroupSize       = "pepper.group.size"
-	MetricGroupDispatch   = "pepper.group.dispatch_total"
-	MetricGroupQuorumFail = "pepper.group.quorum_failures"
+	MetricGroupSize     = "pepper.group.size"
+	MetricGroupDispatch = "pepper.group.dispatch_total"
 
 	// Transport
 	MetricTransportBytesSent = "pepper.transport.bytes_sent"
@@ -71,6 +69,14 @@ const (
 	MetricCallbacksLatencyMs = "pepper.callbacks.latency_ms"
 	MetricCallbacksErrors    = "pepper.callbacks.errors"
 )
+
+// Every constant above is emitted by the runtime. Two notes worth keeping:
+//
+//   - leaked_total counts orphans found at boot; that is the only leak the host
+//     can observe directly.
+//   - there is no quorum-failure counter: a quorum request is published like any
+//     other and the caller takes the responses that arrive, so the host never
+//     decides that a quorum failed.
 
 // Ensure all implement Sink.
 var _ Sink = NoopSink{}

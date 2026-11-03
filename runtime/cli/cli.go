@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -183,12 +184,17 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 	// Prepare input
 	switch r.spec.InputMode {
 	case InputTempFile:
-		path, err := r.writeTempFile(in)
+		path, borrowed, err := r.writeTempFile(in)
 		if err != nil {
 			return nil, fmt.Errorf("cli.Run: write input: %w", err)
 		}
 		inputPath = path
-		cleanup = append(cleanup, func() { _ = os.Remove(path) })
+		if !borrowed {
+			// A blob backing file may outlive this invocation (other callers
+			// read the same blob), so only file paths the runner created are
+			// deleted here.
+			cleanup = append(cleanup, func() { _ = os.Remove(path) })
+		}
 	}
 
 	// Prepare output path
@@ -238,30 +244,42 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 		}
 		cmd.Stdin = bytes.NewReader(data)
 	case InputMsgPackStdin:
-		if r.codec != nil {
-			data, err := r.codec.Marshal(in)
-			if err != nil {
-				return nil, fmt.Errorf("cli.Run: msgpack marshal stdin: %w", err)
-			}
-			cmd.Stdin = bytes.NewReader(data)
-		} else {
-			// Fallback to JSON if no codec
-			data, err := json.Marshal(in)
-			if err != nil {
-				return nil, fmt.Errorf("cli.Run: marshal stdin: %w", err)
-			}
-			cmd.Stdin = bytes.NewReader(data)
+		// MsgPack without a codec would send JSON that the tool cannot parse;
+		// fail loudly instead.
+		if r.codec == nil {
+			return nil, fmt.Errorf(
+				"cli.Run: input mode msgpack requires a codec; construct the runner with WithCodec()")
 		}
+		data, err := r.codec.Marshal(in)
+		if err != nil {
+			return nil, fmt.Errorf("cli.Run: msgpack marshal stdin: %w", err)
+		}
+		cmd.Stdin = bytes.NewReader(data)
 	}
 
 	// Execute
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	// Output is capped so a runaway tool cannot grow host RSS until OOM. The
+	// prober (discovery) uses the same pattern for the same reason.
+	var stdout = newCappedBuffer(maxStdoutBytes)
+	var stderr = newCappedBuffer(maxStderrBytes)
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+
+	// A grandchild holding the pipes would otherwise block Wait long after the
+	// context kill.
+	cmd.WaitDelay = cliWaitDelay
 
 	if err := cmd.Run(); err != nil {
+		capDesc := r.spec.Command
+		if r.capName != "" {
+			capDesc = fmt.Sprintf("cap %q (%s)", r.capName, r.spec.Command)
+		}
+		if stderr.over {
+			return nil, fmt.Errorf("cli.Run: %s: stderr exceeded %d bytes; %w",
+				capDesc, maxStderrBytes, err)
+		}
 		return nil, fmt.Errorf("cli.Run: %s: %w (stderr: %s)",
-			r.spec.Command, err, truncate(stderr.String(), 256))
+			capDesc, err, truncate(stderr.String(), 256))
 	}
 
 	// Parse output
@@ -270,41 +288,115 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 
 // Helpers
 
-func (r *Runner) writeTempFile(in map[string]any) (string, error) {
+func (r *Runner) writeTempFile(in map[string]any) (string, bool, error) {
+	// A blob reference points at a file the blob manager owns; the process gets
+	// the path directly and nobody may delete it after the run (the blob may
+	// still be shared by later pipeline stages or callers).
+	if path, ok := blobInputFile(in); ok {
+		return path, true, nil
+	}
+
 	glob := r.spec.InputGlob
 	if glob == "" {
 		glob = "input-*.bin"
 	}
 	path := r.tmpFilePath(glob)
 
-	// Look for a blob reference or raw bytes in the input
+	// Look for a raw bytes field in the input.
 	var data []byte
-	for _, v := range in {
-		switch val := v.(type) {
-		case []byte:
-			data = val
-		case map[string]any:
-			// blob reference — use the path directly
-			if blobPath, ok := val["path"].(string); ok {
-				return blobPath, nil
-			}
-		}
-		if data != nil {
-			break
-		}
+	if first, ok := firstBytesField(in); ok {
+		data = first
 	}
 	if data == nil {
 		// Serialise entire input as JSON
 		var err error
 		data, err = json.Marshal(in)
 		if err != nil {
-			return "", err
+			return "", false, err
 		}
 	}
 	if err := os.WriteFile(path, data, 0600); err != nil {
-		return "", err
+		return "", false, err
 	}
-	return path, nil
+	return path, false, nil
+}
+
+// blobInputFile returns the backing path of the first Pepper blob reference in
+// the input, in sorted key order so repeated runs of the same input always pick
+// the same field.
+//
+// The _pepper_blob marker is required: a payload field that merely looks like
+// {"path": "/etc/passwd"} must not become a readable path for the subprocess.
+// Mirrors adapter.IsBlobRef.
+func blobInputFile(in map[string]any) (string, bool) {
+	for _, k := range sortedKeys(in) {
+		m, ok := in[k].(map[string]any)
+		if !ok {
+			continue
+		}
+		if isBlob, _ := m["_pepper_blob"].(bool); !isBlob {
+			continue
+		}
+		if p, ok := m["path"].(string); ok && p != "" {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// firstBytesField returns the first raw []byte field of the input, in sorted
+// key order. Several []byte fields is a malformed ask for a single-file input
+// mode; picking deterministically beats letting map iteration order decide.
+func firstBytesField(in map[string]any) ([]byte, bool) {
+	for _, k := range sortedKeys(in) {
+		if b, ok := in[k].([]byte); ok {
+			return b, true
+		}
+	}
+	return nil, false
+}
+
+func sortedKeys(in map[string]any) []string {
+	keys := make([]string, 0, len(in))
+	for k := range in {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Output caps for subprocess I/O. Generous for real workloads, but a runaway
+// or looping tool now fails the call instead of growing host RSS until OOM.
+const (
+	maxStdoutBytes = 64 << 20 // 64 MiB
+	maxStderrBytes = 1 << 20  // 1 MiB
+	cliWaitDelay   = 250 * time.Millisecond
+)
+
+// cappedBuffer is a bytes.Buffer that fails the write once the cap is hit,
+// so the recorded `over` flag can distinguish "exceeded the cap" from other
+// output errors.
+type cappedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+	over  bool
+}
+
+func newCappedBuffer(limit int) *cappedBuffer {
+	return &cappedBuffer{limit: limit}
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	if c.buf.Len()+len(p) > c.limit {
+		c.over = true
+		return 0, fmt.Errorf("output exceeded %d bytes", c.limit)
+	}
+	return c.buf.Write(p)
+}
+
+func (c *cappedBuffer) Bytes() []byte { return c.buf.Bytes() }
+func (c *cappedBuffer) String() string {
+	return c.buf.String()
 }
 
 func (r *Runner) parseOutput(stdout []byte, outputPath string, in map[string]any) (map[string]any, error) {
@@ -340,16 +432,18 @@ func (r *Runner) parseOutput(stdout []byte, outputPath string, in map[string]any
 		return result, nil
 
 	case OutputMsgPackOut:
-		if r.codec != nil {
-			var result map[string]any
-			if err := r.codec.Unmarshal(stdout, &result); err != nil {
-				return nil, fmt.Errorf("cli.Run: parse msgpack stdout: %w (output: %s)",
-					err, truncate(string(stdout), 256))
-			}
-			return result, nil
+		// A silent raw-bytes fallback would hand callers a dict instead of
+		// decoded msgpack with no signal. Fail loudly.
+		if r.codec == nil {
+			return nil, fmt.Errorf(
+				"cli.Run: output mode msgpack requires a codec; construct the runner with WithCodec()")
 		}
-		// Fallback: return raw bytes
-		return map[string]any{"stdout": stdout}, nil
+		var result map[string]any
+		if err := r.codec.Unmarshal(stdout, &result); err != nil {
+			return nil, fmt.Errorf("cli.Run: parse msgpack stdout: %w (output: %s)",
+				err, truncate(string(stdout), 256))
+		}
+		return result, nil
 
 	default:
 		return map[string]any{"stdout": stdout}, nil
@@ -357,6 +451,9 @@ func (r *Runner) parseOutput(stdout []byte, outputPath string, in map[string]any
 }
 
 func (r *Runner) substituteArgs(in map[string]any, inputPath, outputPath string) []string {
+	// Substitutions read the templated arg, not the result of the previous
+	// substitution, so a value like "{b}" cannot expand again through another
+	// field and make argv depend on map order.
 	args := make([]string, len(r.spec.Args))
 	for i, arg := range r.spec.Args {
 		arg = strings.ReplaceAll(arg, "{input}", inputPath)
@@ -365,14 +462,17 @@ func (r *Runner) substituteArgs(in map[string]any, inputPath, outputPath string)
 		if r.capName != "" {
 			arg = strings.ReplaceAll(arg, "{cap}", r.capName)
 		}
-		// Substitute any {field_name} with the corresponding input field
+		args[i] = arg
+	}
+	for i, arg := range args {
+		rendered := arg
 		for k, v := range in {
 			placeholder := "{" + k + "}"
 			if strings.Contains(arg, placeholder) {
-				arg = strings.ReplaceAll(arg, placeholder, fmt.Sprintf("%v", v))
+				rendered = strings.ReplaceAll(rendered, placeholder, fmt.Sprintf("%v", v))
 			}
 		}
-		args[i] = arg
+		args[i] = rendered
 	}
 	return args
 }

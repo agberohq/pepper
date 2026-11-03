@@ -152,7 +152,15 @@ func (w *BusWorker) handle(ctx context.Context, msg bus.Message) {
 	}
 	w.logger.Fields("cap", env.Cap, "corr_id", env.CorrID, "forward_to", env.ForwardTo).Info("adapter exec start")
 
-	reqCtx, cancel := context.WithDeadline(ctx, time.UnixMilli(env.DeadlineMs))
+	// DeadlineMs == 0 means no deadline; WithDeadline at UnixMilli(0) would
+	// expire the context in 1970.
+	var reqCtx context.Context
+	var cancel context.CancelFunc
+	if env.DeadlineMs > 0 {
+		reqCtx, cancel = context.WithDeadline(ctx, time.UnixMilli(env.DeadlineMs))
+	} else {
+		reqCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
 	t0 := time.Now()

@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // CMD builder
@@ -292,5 +294,125 @@ func TestConstantAliases(t *testing.T) {
 	}
 	if MsgPackStdin != InputMsgPackStdin {
 		t.Error("MsgPackStdin != InputMsgPackStdin")
+	}
+}
+
+func TestWriteTempFileBlobRefBorrowed(t *testing.T) {
+	r := NewRunner(CMDSpec{}, t.TempDir(), nil, 0)
+
+	// A Pepper blob ref is borrowed: the returned path is the existing file.
+	backing := filepath.Join(t.TempDir(), "blob.dat")
+	if err := os.WriteFile(backing, []byte("blob-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in := map[string]any{"data": map[string]any{"_pepper_blob": true, "path": backing}}
+	path, borrowed, err := r.writeTempFile(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !borrowed || path != backing {
+		t.Errorf("writeTempFile = %q borrowed=%v, want %q borrowed=true", path, borrowed, backing)
+	}
+
+	// A plain dict with a "path" field is not a blob ref; it gets serialized.
+	plain := map[string]any{"source": map[string]any{"path": "/etc/passwd"}}
+	path, borrowed, err = r.writeTempFile(plain)
+	if err != nil || borrowed {
+		t.Fatalf("plain dict treated as blob: %q borrowed=%v err=%v", path, borrowed, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("/etc/passwd")) {
+		t.Errorf("input was %q, want JSON-serialized payload", data)
+	}
+	_ = os.Remove(path)
+}
+
+func TestRunDoesNotDeleteBlobInput(t *testing.T) {
+	// The blob backing file may still be read by later stages or other callers;
+	// the runner must not delete it on cleanup.
+	backing := filepath.Join(t.TempDir(), "blob2.dat")
+	if err := os.WriteFile(backing, []byte("survive-me"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	spec := CMD("cat", "{input}").Input("in-*.bin").Stdout(OutputMode(3)).Build()
+	r := NewRunner(spec, t.TempDir(), nil, 0)
+	_, err := r.Run(context.Background(), map[string]any{
+		"data": map[string]any{"_pepper_blob": true, "path": backing},
+	})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if _, err := os.Stat(backing); err != nil {
+		t.Errorf("blob backing file was deleted by the run: %v", err)
+	}
+}
+
+func TestRunnerGrandchildPipeDoesNotHang(t *testing.T) {
+	// A killed child that leaves a grandchild holding the stdout pipe must not
+	// block cmd.Wait past the deadline, leaking the worker's handle goroutine.
+	spec := CMDSpec{
+		Command:    "sh",
+		Args:       []string{"-c", "sleep 30 & echo leak"},
+		OutputMode: OutputMode(3),
+	}
+	r := NewRunner(spec, t.TempDir(), nil, 0)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		_, err := r.Run(ctx, map[string]any{})
+		done <- err
+	}()
+	select {
+	case <-done:
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Errorf("Run returned after %v, want bounded by deadline+WaitDelay", elapsed)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run blocked on a pipe-holding grandchild; WaitDelay missing")
+	}
+}
+
+func TestRunnerMsgpackWithoutCodecFailsLoudly(t *testing.T) {
+	spec := CMDSpec{
+		Command:    "sh",
+		Args:       []string{"-c", "echo hi"},
+		InputMode:  InputMsgPackStdin,
+		OutputMode: OutputJSONStdout,
+	}
+	r := NewRunner(spec, t.TempDir(), nil, 0)
+	_, err := r.Run(context.Background(), map[string]any{})
+	if err == nil {
+		t.Error("msgpack input without a codec must error, not silently send JSON")
+	}
+
+	spec2 := CMDSpec{
+		Command:    "sh",
+		Args:       []string{"-c", "echo hi"},
+		OutputMode: OutputMsgPackOut,
+	}
+	r2 := NewRunner(spec2, t.TempDir(), nil, 0)
+	_, err = r2.Run(context.Background(), map[string]any{})
+	if err == nil {
+		t.Error("msgpack output without a codec must error, not silently return raw")
+	}
+}
+
+func TestCappedBufferOverFlags(t *testing.T) {
+	c := newCappedBuffer(8)
+	if _, err := c.Write([]byte("12345678")); err != nil {
+		t.Fatalf("at limit: %v", err)
+	}
+	_, err := c.Write([]byte("x"))
+	if err == nil || !c.over {
+		t.Error("exceeding the cap must fail the write and set over")
+	}
+	if string(c.Bytes()) != "12345678" {
+		t.Errorf("content = %q, want unchanged at cap", c.Bytes())
 	}
 }

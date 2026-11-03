@@ -140,7 +140,15 @@ func (w *BusWorker) handle(ctx context.Context, msg bus.Message) {
 		in = map[string]any{}
 	}
 
-	reqCtx, cancel := context.WithDeadline(ctx, time.UnixMilli(env.DeadlineMs))
+	// DeadlineMs == 0 means no deadline; WithDeadline at UnixMilli(0) would
+	// expire the context in 1970 and refuse the request.
+	var reqCtx context.Context
+	var cancel context.CancelFunc
+	if env.DeadlineMs > 0 {
+		reqCtx, cancel = context.WithDeadline(ctx, time.UnixMilli(env.DeadlineMs))
+	} else {
+		reqCtx, cancel = context.WithCancel(ctx)
+	}
 	defer cancel()
 
 	w.load.Add(1)
@@ -236,6 +244,9 @@ func (w *BusWorker) broadcastLoop(ctx context.Context, ch <-chan bus.Message) {
 			}
 			if t, _ := env["msg_type"].(string); t == "worker_bye" {
 				wid, _ := env["worker_id"].(string)
+				// Empty id is the runtime's shutdown broadcast; a matching id is a
+				// per-worker goodbye. Anyone who can publish here can also publish
+				// fake requests, so this grants no extra power.
 				if wid == "" || wid == w.id {
 					w.stopped.Store(true)
 				}

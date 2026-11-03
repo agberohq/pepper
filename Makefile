@@ -2,7 +2,8 @@
 .PHONY: all test go-test go-test-unit go-real go-real-smoke go-real-whisper \
         go-real-pipeline go-real-recycle go-real-cli go-real-song \
         python-test python-test-unit python-setup \
-        check-services python-setup-real clean release release-dry
+        check-services python-setup-real clean release release-dry \
+        integration-up integration-down test-integration
 
 PYTHON_DIR := runtime/python
 VENV        := .venv
@@ -52,6 +53,32 @@ go-test:
 # Unit tests only — no external services, no Python, no models:
 go-test-unit:
 	go test -race -count=1 -run "^Test[^(Redis|NATS|Real)]" ./...
+
+# ─── Coordination backends (Redis + NATS) ─────────────────────────────────────
+# The cluster and coord tests skip themselves when nothing answers on the port.
+# This lane starts containers on non-standard ports so the thing under test is
+# the container, not whatever Redis happens to be running already.
+INTEGRATION_DIR  := tests/integration
+INTEGRATION_ENV  := PEPPER_TEST_REDIS=redis://127.0.0.1:16379 \
+                    PEPPER_TEST_NATS=nats://127.0.0.1:14222 \
+                    PEPPER_TEST_REDIS_HOST=127.0.0.1 PEPPER_TEST_REDIS_PORT=16379 \
+                    PEPPER_TEST_NATS_HOST=127.0.0.1 PEPPER_TEST_NATS_PORT=14222
+
+.PHONY: integration-up integration-down test-integration
+integration-up:
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml up -d --wait
+
+integration-down:
+	docker compose -f $(INTEGRATION_DIR)/docker-compose.yml down -v
+
+# Run the backend-dependent tests against the containers. The env vars are what
+# the tests read; a test that cannot reach its backend skips loudly, so a green
+# run here means both backends were actually exercised.
+test-integration: integration-up
+	@echo "→ coordination backends up (redis :16379, nats :14222)"
+	$(INTEGRATION_ENV) go test -count=1 -v \
+		-run "Redis|NATS|Coord|Cluster|DSN" ./internal/coord/... ./tests/...
+	@echo "→ leaving containers running; 'make integration-down' removes them"
 
 # ─── Real pipeline integration tests ─────────────────────────────────────────
 # Each target runs a focused subset so you can iterate quickly.

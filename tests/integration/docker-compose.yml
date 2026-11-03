@@ -1,0 +1,27 @@
+# Coordination backends for the integration test lane (`make test-integration`).
+#
+# Ports are deliberately non-standard so a Redis or NATS already running on this
+# machine does not silently stand in for the container under test.
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "16379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 2s
+      retries: 20
+
+  nats:
+    # JetStream is required: coord/nats stores the KV bucket and work stream in it.
+    image: nats:2.10-alpine
+    command: ["-js", "-m", "8222"]
+    ports:
+      - "14222:4222"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O- http://127.0.0.1:8222/healthz || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 20

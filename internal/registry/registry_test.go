@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -48,6 +50,45 @@ func httpSpec(name string, groups ...string) *Spec {
 }
 
 // Runtime constants
+
+// TestFingerprintTracksContent checks the fingerprint follows file contents and
+// declared metadata.
+func TestFingerprintTracksContent(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "cap.py")
+
+	if err := os.WriteFile(script, []byte("# pepper:name api.echo\nprint(1)\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	spec := &Spec{Name: "api.echo", Version: "1.0.0", Source: script, Runtime: RuntimePython}
+	first := Fingerprint(spec)
+
+	// Same inputs, same fingerprint — otherwise every scan would look changed.
+	if again := Fingerprint(&Spec{Name: "api.echo", Version: "1.0.0", Source: script, Runtime: RuntimePython}); again != first {
+		t.Errorf("fingerprint is not stable: %s vs %s", first, again)
+	}
+
+	// Editing the file changes it even though name/version/source did not.
+	if err := os.WriteFile(script, []byte("# pepper:name api.echo\nprint(2)\n"), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	if got := Fingerprint(spec); got == first {
+		t.Error("editing the file did not change the fingerprint")
+	}
+
+	// Same bytes, different declared metadata, must differ too.
+	newest := Fingerprint(&Spec{Name: "api.echo", Version: "2.0.0", Source: script, Runtime: RuntimePython})
+	if newest == first {
+		t.Error("a version bump did not change the fingerprint")
+	}
+	grouped := Fingerprint(&Spec{
+		Name: "api.echo", Version: "1.0.0", Source: script, Runtime: RuntimePython,
+		Groups: []string{"gpu"},
+	})
+	if grouped == Fingerprint(spec) {
+		t.Error("a group change did not change the fingerprint")
+	}
+}
 
 func TestRuntimeValues(t *testing.T) {
 	cases := []struct {

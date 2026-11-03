@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -162,11 +163,40 @@ func (r *Registry) TransactionalAdd(pluginName string, specs []*Spec) error {
 }
 
 // Fingerprint computes a hash of a spec for idempotency checking.
+// Fingerprint identifies a capability's source so repeated discovery can be a
+// no-op. It covers everything a caller can observe: identity, routing, schema and
+// the file's contents, so a rebuilt binary or an edited header is not "unchanged".
 func Fingerprint(spec *Spec) string {
 	h := sha256.New()
 	io.WriteString(h, spec.Name)
+	io.WriteString(h, "\x00")
 	io.WriteString(h, spec.Source)
+	io.WriteString(h, "\x00")
 	io.WriteString(h, spec.Version)
+	io.WriteString(h, "\x00")
+	io.WriteString(h, string(spec.Runtime))
+	io.WriteString(h, "\x00")
+
+	// Declared behaviour: groups, timing, concurrency, schema.
+	for _, g := range spec.Groups {
+		io.WriteString(h, g)
+		io.WriteString(h, ",")
+	}
+	fmt.Fprintf(h, "\x00timeout=%d,max=%d", spec.Timeout, spec.MaxConcurrent)
+	fmt.Fprintf(h, "\x00in=%v,out=%v", spec.InputSchema, spec.OutputSchema)
+
+	// Content: stat always, hash the bytes when readable. An executable without
+	// read permission still gets size+mtime.
+	if fi, err := os.Stat(spec.Source); err == nil {
+		fmt.Fprintf(h, "\x00size=%d,mtime=%d", fi.Size(), fi.ModTime().UnixNano())
+		if fi.Mode().IsRegular() {
+			if f, err := os.Open(spec.Source); err == nil {
+				_, _ = io.Copy(h, f)
+				_ = f.Close()
+			}
+		}
+	}
+
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 

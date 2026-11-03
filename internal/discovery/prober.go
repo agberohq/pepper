@@ -83,7 +83,12 @@ func (p *Prober) Probe(path string) (*PluginInfo, error) {
 	}
 	total := p.TotalBudget
 	if total <= 0 {
-		total = defaultTotalBudget
+		// Room for every candidate, so a generous per-candidate timeout is not cut
+		// short by the default total.
+		total = timeout * time.Duration(len(flags))
+		if total < defaultTotalBudget {
+			total = defaultTotalBudget
+		}
 	}
 	deadline := time.Now().Add(total)
 

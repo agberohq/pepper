@@ -75,8 +75,38 @@ func (p *Pepper) Register(cap Capability, opts ...CapOption) error {
 		}
 		p.logRegistered(spec)
 	}
+
+	// Non-fatal problems from walking a directory, reported by Register.
+	if a, ok := cap.(*attachCap); ok && len(a.skipped) > 0 {
+		return &DiscoverError{Skipped: a.skipped}
+	}
 	return nil
 }
+
+// DiscoverError lists paths Attach could not turn into capabilities. The
+// capabilities that did parse are registered regardless.
+type DiscoverError struct {
+	Skipped []error
+}
+
+func (e *DiscoverError) Error() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "pepper: %d path(s) skipped during discovery ", len(e.Skipped))
+	for i, err := range e.Skipped {
+		if i == 5 {
+			fmt.Fprintf(&b, "; and %d more", len(e.Skipped)-i)
+			break
+		}
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		b.WriteString(err.Error())
+	}
+	return b.String()
+}
+
+// Unwrap exposes every skipped error to errors.Is/As.
+func (e *DiscoverError) Unwrap() []error { return e.Skipped }
 
 // isScriptRuntime reports whether rt is served by a bundled subprocess runtime,
 // all of which speak msgpack envelopes.
@@ -200,6 +230,9 @@ func runtimeFromExt(path string) (registry.Runtime, error) {
 type attachCap struct {
 	source string
 	opts   attachOptions
+
+	// Non-fatal problems from walking a directory, reported by Register.
+	skipped []error
 }
 
 // attachOptions holds configuration for Attach discovery.
@@ -434,6 +467,10 @@ func (a *attachCap) buildDirSpecs(dir string) ([]*registry.Spec, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pepper.Attach: walk %s: %w", dir, err)
 	}
+
+	// The walker records unreadable dirs and unparsable files rather than
+	// aborting; carry them out so Register can surface them.
+	a.skipped = append(a.skipped, walker.Errors...)
 
 	var specs []*registry.Spec
 	for _, info := range plugins {

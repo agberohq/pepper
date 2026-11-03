@@ -2,6 +2,7 @@ package pepper
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"os"
 	"strings"
@@ -47,6 +48,86 @@ func TestMain(m *testing.M) {
 }
 
 // TestMultipleCapabilities registers two capabilities and calls both.
+// TestUnwiredOptionsRefused checks options that cannot take effect are refused
+// instead of silently ignored.
+func TestUnwiredOptionsRefused(t *testing.T) {
+	cases := []struct {
+		name string
+		opt  Option
+		want string
+	}{
+		{"TLS", WithTLS(&tls.Config{MinVersion: tls.VersionTLS12}), "WithTLS"},
+		{"Strategy", WithStrategy(Strategy("round-robin")), "WithStrategy"},
+		{"MemoryBudget", WithMemoryBudget("512MB"), "WithMemoryBudget"},
+		{"StreamCredits", WithStreamCredits(32), "WithStreamCredits"},
+		{"Transport-nanomsg", WithTransport(TransportNanoMsg), "WithTransport"},
+		{"Transport-unknown", WithTransport(Transport("carrier-pigeon")), "unknown transport"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pp, err := New(tc.opt)
+			if err == nil {
+				_ = pp.Stop()
+				t.Fatalf("New(%s) = nil error, want a refusal", tc.name)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not mention %q", err, tc.want)
+			}
+		})
+	}
+
+	// Several at once are all reported, not just the first.
+	_, err := New(WithTLS(&tls.Config{}), WithMemoryBudget("1GB"))
+	if err == nil {
+		t.Fatal("New with two unwired options = nil error")
+	}
+	for _, want := range []string{"WithTLS", "WithMemoryBudget"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("joined error %q does not mention %s", err, want)
+		}
+	}
+}
+
+// TestTransportAutoAccepted checks auto and tcp are still accepted.
+func TestTransportAutoAccepted(t *testing.T) {
+	for _, tr := range []Transport{"", TransportAuto, TransportTCPLoopback} {
+		pp, err := New(WithTransport(tr))
+		if err != nil {
+			t.Fatalf("New(WithTransport(%q)): %v", tr, err)
+		}
+		_ = pp.Stop()
+	}
+}
+
+// TestBlobOrphanTTLIsUsed checks the TTL option reaches the blob it creates.
+func TestBlobOrphanTTLIsUsed(t *testing.T) {
+	pp, err := New(WithBlobDir(t.TempDir()), WithBlobOrphanTTL(2*time.Hour))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = pp.Stop() }()
+
+	if got := pp.blobTTL(); got != 2*time.Hour {
+		t.Fatalf("blobTTL() = %v, want 2h", got)
+	}
+
+	b, err := pp.NewBlob([]byte("hello"))
+	if err != nil {
+		t.Fatalf("NewBlob: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+
+	// The blob exists on disk under the configured dir, and is registered with
+	// the manager so Close() can reap it.
+	if b.Path() == "" {
+		t.Fatal("blob has no path")
+	}
+	if _, err := os.Stat(b.Path()); err != nil {
+		t.Fatalf("blob file missing: %v", err)
+	}
+}
+
 func TestMultipleCapabilities(t *testing.T) {
 	if !defaultFinder.HasPython() {
 		t.Skip("python3 not available")

@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/agberohq/pepper/inspect"
 	"github.com/agberohq/pepper/internal/blob"
 	"github.com/agberohq/pepper/internal/bus"
 	"github.com/agberohq/pepper/internal/pending"
@@ -31,6 +33,11 @@ type runtimeState struct {
 	blobReaper       *jack.Reaper
 	doctor           *jack.Doctor
 	subManager       sub.Manager
+	inspector        *inspect.Inspector
+
+	// Dispatch times for reply latency. Only filled while an inspector is bound.
+	tapMu    sync.Mutex
+	tapTimes map[string]time.Time
 }
 
 type workerEntry struct {

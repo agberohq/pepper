@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	stdruntime "runtime"
+	"strconv"
 	"time"
 
 	blobpkg "github.com/agberohq/pepper/internal/blob"
@@ -44,7 +45,7 @@ func (p *Pepper) NewBlob(data []byte) (*blobpkg.Blob, error) {
 	if err := p.ensureStarted(); err != nil {
 		return nil, err
 	}
-	return p.rt.blob.Write(data, p.cfg.DefaultTimeout+30*time.Second)
+	return p.rt.blob.Write(data, p.blobTTL())
 }
 
 // NewBlobFromFile creates a zero-copy blob by copying a file into the blob dir.
@@ -52,7 +53,16 @@ func (p *Pepper) NewBlobFromFile(path string) (*blobpkg.Blob, error) {
 	if err := p.ensureStarted(); err != nil {
 		return nil, err
 	}
-	return p.rt.blob.WriteFile(path, p.cfg.DefaultTimeout+30*time.Second)
+	return p.rt.blob.WriteFile(path, p.blobTTL())
+}
+
+// blobTTL is the lifetime of a blob the host never closes; Blob.Close() removes
+// it sooner.
+func (p *Pepper) blobTTL() time.Duration {
+	if p.cfg.BlobOrphanTTL > 0 {
+		return p.cfg.BlobOrphanTTL
+	}
+	return DefaultBlobOrphanTTL
 }
 
 // bootRuntime initialises the bus, blob manager, router, and all worker loops.
@@ -68,7 +78,26 @@ func (p *Pepper) NewBlobFromFile(path string) (*blobpkg.Blob, error) {
 //	distributed: the coord URL, e.g. "redis://..." or "nats://..."
 //
 // Python's BusTransport selects the correct transport based on the scheme.
+// bootRuntime opens the coordination store when the host asked for one by DSN.
+func (p *Pepper) openCoordFromDSN() error {
+	if p.cfg.Coord != nil || p.cfg.CoordDSN == "" {
+		return nil
+	}
+	store, err := coord.NewFromDSN(p.cfg.CoordDSN)
+	if err != nil {
+		return fmt.Errorf("pepper: coord: %w", err)
+	}
+	p.cfg.Coord = store
+	return nil
+}
+
 func (p *Pepper) bootRuntime(ctx context.Context) error {
+	// A DSN-based coord store has to exist before bus selection, which branches
+	// on p.cfg.Coord != nil.
+	if err := p.openCoordFromDSN(); err != nil {
+		return err
+	}
+
 	rt := &runtimeState{}
 	p.rt = rt
 	bgCtx, bgCancel := context.WithCancel(context.Background())
@@ -115,6 +144,8 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 		busAddr = coord.MulaAddr(c)
 		_ = p.shutdown.Register(c)
 	}
+	// Transport metrics live in a decorator so every backend reports the same way.
+	theBus = newCountingBus(theBus, p.cfg.Metrics)
 	rt.bus = theBus
 
 	// Blob manager
@@ -135,6 +166,13 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 		return fmt.Errorf("pepper: blob manager: %w", err)
 	}
 	rt.blob = bm
+	// Orphans left on disk by a crashed process are the only leaks we can see.
+	if p.cfg.Metrics != nil {
+		if orphans, err := bm.ScanOrphans(); err == nil && orphans > 0 {
+			p.cfg.Metrics.Counter(metrics.MetricBlobsLeaked, int64(orphans), nil)
+			p.logger.Fields("orphans", orphans).Warn("deleted orphaned blobs left by a previous process")
+		}
+	}
 
 	// Router
 	rt.router = router.New(theBus, p.pending, rt.reqReaper, router.Config{
@@ -151,6 +189,7 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 		BurstPerCap:             p.cfg.RateLimit.BurstPerCap,
 		CircuitBreakerThreshold: p.cfg.CircuitBreakerThreshold,
 		CircuitBreakerTimeout:   p.cfg.CircuitBreakerTimeout,
+		OnDispatch:              p.tapDispatch,
 	}, p.logger)
 	rt.doctor = jack.NewDoctor(
 		jack.DoctorWithMaxConcurrent(len(p.cfg.Workers)+4),
@@ -290,6 +329,31 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 	_ = p.shutdown.RegisterWithContext(shutdownBlobReaper, func(_ context.Context) error { rt.blobReaper.Stop(); return nil })
 	_ = p.shutdown.RegisterWithContext(shutdownBGCancel, func(_ context.Context) error { bgCancel(); return nil })
 
+	// How many workers serve each group. Zero against a registered capability
+	// means nothing will ever pick the work up.
+	if p.cfg.Metrics != nil {
+		sizes := map[string]int{}
+		rt.workerStates.Range(func(_, v any) bool {
+			if entry, ok := v.(*workerEntry); ok {
+				for _, g := range entry.groups {
+					sizes[g]++
+				}
+			}
+			return true
+		})
+		for g, n := range sizes {
+			p.cfg.Metrics.Gauge(metrics.MetricGroupSize, float64(n), map[string]string{"group": g})
+		}
+	}
+
+	// Start the inspector last: its shutdown hook must run FIRST (LIFO), while
+	// the coordination backend is still open — otherwise the mesh announcement
+	// cannot be withdrawn and remote CLIs keep dialling a dead tap until TTL.
+	if err := p.startInspector(); err != nil {
+		bgCancel()
+		return err
+	}
+
 	return nil
 }
 
@@ -358,7 +422,7 @@ func (p *Pepper) routeResponse(data []byte) {
 			"codec", string(p.cfg.Codec),
 		).Warn("routeResponse: dropped response frame — codec decode failed (likely codec mismatch between Go and worker)")
 		if p.cfg.Metrics != nil {
-			p.cfg.Metrics.Counter("pepper_response_decode_errors", 1, nil)
+			p.cfg.Metrics.Counter(metrics.MetricTransportFrameErr, 1, nil)
 		}
 		return
 	}
@@ -387,11 +451,20 @@ func (p *Pepper) routeResponse(data []byte) {
 		}
 		if p.cfg.Metrics != nil && len(env.Blobs()) > 0 {
 			p.cfg.Metrics.Counter(metrics.MetricBlobsCreated, int64(len(env.Blobs())), nil)
+			if p.rt.blob != nil {
+				// Gauges are values: report what the manager holds right now.
+				p.cfg.Metrics.Gauge(metrics.MetricBlobsActive, float64(p.rt.blob.Len()), nil)
+				p.cfg.Metrics.Gauge(metrics.MetricBlobsBytesActive, float64(p.rt.blob.Bytes()), nil)
+			}
 		}
 	}
 
-	switch envelope.Type(env.MsgType()) {
+	msgType := envelope.Type(env.MsgType())
+	latency := p.responseLatency(corrID)
+
+	switch msgType {
 	case envelope.MsgRes:
+		p.tapResponse(env, len(env.Payload()), latency, "")
 		p.rt.router.ResolveInflight(corrID, env.OriginID(), env.WorkerID())
 		// Feed the circuit breaker: a worker that keeps failing is taken out of
 		// rotation instead of being retried forever.
@@ -399,11 +472,13 @@ func (p *Pepper) routeResponse(data []byte) {
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.Resolve(corrID, pending.Response{Payload: env.Payload(), WorkerID: env.WorkerID(), Cap: env.Cap(), CapVer: env.CapVer(), Hop: env.Hop(), Meta: env.Meta()})
 	case envelope.MsgErr:
+		p.tapResponse(env, len(data), latency, env.Code())
 		p.rt.router.ResolveInflight(corrID, env.OriginID(), env.WorkerID())
 		p.rt.router.RecordFailure(env.WorkerID())
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.Fail(corrID, &WorkerError{Code: env.Code(), Message: env.Message()})
 	case envelope.MsgResChunk:
+		p.tapResponse(env, len(env.Payload()), 0, "")
 		p.pending.Chunk(corrID, pending.Response{Payload: env.Payload(), WorkerID: env.WorkerID()})
 	case envelope.MsgResEnd:
 		p.rt.reqReaper.Remove(corrID)
@@ -670,6 +745,8 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 	}
 
 	var finalResult Result
+	// Stage clock: the time the stage currently in flight was dispatched.
+	stageStart := time.Now()
 	timeout := time.NewTimer(time.Until(time.UnixMilli(env.DeadlineMs)))
 	defer timeout.Stop()
 
@@ -713,7 +790,25 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 				p.rt.blobReaper.TouchAt(bid, time.UnixMilli(env.DeadlineMs))
 			}
 
+			// Pipelines answer on the pipe topic, not the response topic, so this is
+			// where their replies reach the tap.
 			if envelope.Type(r.MsgType()) == envelope.MsgErr {
+				p.tapResponse(r, len(msg.Data), time.Since(stageStart), r.Code())
+			} else {
+				p.tapResponse(r, len(r.Payload()), time.Since(stageStart), "")
+			}
+
+			if p.cfg.Metrics != nil {
+				p.cfg.Metrics.Histogram(metrics.MetricPipelineStageLatMs,
+					float64(time.Since(stageStart).Milliseconds()),
+					map[string]string{"pipeline": name, "cap": r.Cap(), "stage": strconv.Itoa(nextStageIdx - 1)})
+			}
+
+			if envelope.Type(r.MsgType()) == envelope.MsgErr {
+				if p.cfg.Metrics != nil {
+					p.cfg.Metrics.Counter(metrics.MetricPipelineErrors, 1,
+						map[string]string{"pipeline": name, "cap": r.Cap(), "code": r.Code()})
+				}
 				p.logger.Fields("pipeline", name, "origin_id", originID, "cap", r.Cap(), "code", r.Code(), "error", r.Message()).Error("pipeline stage failed")
 				if p.tracker != nil && processID != "" {
 					p.tracker.RecordStageDone(processID, r.Cap(), r.WorkerID(), true, r.Message())
@@ -741,6 +836,7 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 			nextEnv.Meta = r.Meta()
 			nextEnv.Payload = r.Payload()
 
+			stageStart = time.Now()
 			res, nextIdx, done, err := advanceStage(nextEnv, nextStageIdx)
 			if err != nil {
 				return Result{}, err
@@ -833,6 +929,9 @@ func (p *Pepper) checkRecycle(workerID string, wc WorkerConfig, served uint64, u
 		bye, _ := p.codec.Marshal(envelope.WorkerBye{ProtoVer: envelope.ProtoVer, MsgType: envelope.MsgWorkerBye, WorkerID: workerID})
 		if err := p.rt.bus.Publish(bus.TopicControl(workerID), bye); err != nil {
 			p.logger.Fields("worker_id", workerID, "error", err).Warn("recycle: worker bye publish failed")
+		}
+		if p.cfg.Metrics != nil {
+			p.cfg.Metrics.Counter(metrics.MetricWorkersRecycled, 1, map[string]string{"worker": workerID})
 		}
 	}
 }
@@ -1092,6 +1191,10 @@ func (p *Pepper) openRawStream(ctx context.Context, cap string, in core.In, opts
 	if err := p.rt.bus.Publish(bus.TopicPub(env.Group), data); err != nil {
 		p.pending.Fail(corrID, err)
 		return nil, err
+	}
+
+	if p.cfg.Metrics != nil {
+		p.cfg.Metrics.Gauge(metrics.MetricStreamsActive, float64(p.streamsActive.Add(1)), nil)
 	}
 
 	return &rawBidiStream{

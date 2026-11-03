@@ -3,6 +3,8 @@ package pepper
 import (
 	"crypto/ed25519"
 	"crypto/tls"
+	"errors"
+	"fmt"
 	"time"
 
 	"github.com/agberohq/pepper/internal/blob"
@@ -78,8 +80,23 @@ type Config struct {
 	CircuitBreakerTimeout time.Duration
 
 	// Debug & observability
-	Debug         DebugLevel
-	InspectorPath string
+	Debug DebugLevel
+
+	// InspectorAddr is the inspector tap address, in the shared grammar:
+	// unix:///path, /path, tcp://host:port. Empty means "no inspector".
+	InspectorAddr string
+
+	// InspectorTimeout bounds how long the host waits while writing a query reply
+	// to a client that stopped reading. A ?timeout= in InspectorAddr wins.
+	InspectorTimeout time.Duration
+
+	// InspectorPublic allows binding a non-loopback TCP address. Off by
+	// default because the tap has no authentication.
+	InspectorPublic bool
+
+	// InspectorName is the instance name in the local registry and in mesh
+	// announcements. Defaults to <process name>-<pid>.
+	InspectorName string
 
 	// Session backends
 	Session session.Store
@@ -106,6 +123,11 @@ type Config struct {
 	//
 	// When nil (default): single-node in-memory mode, Mula bus.
 	Coord coord.Store
+
+	// CoordDSN is the coordination DSN the host asked for (redis:// or nats://).
+	// bootRuntime opens it into Coord, so a host can enable distributed mode —
+	// and therefore mesh tap discovery — without importing internal/coord.
+	CoordDSN string
 
 	// Logger
 	logger *ll.Logger
@@ -139,13 +161,63 @@ func defaultConfig() Config {
 	}
 }
 
+// unwired rejects options that are declared but cannot take effect. Accepting
+// them silently would leave a host believing TLS is on, or that a memory ceiling
+// is enforced, when neither is true.
+func (cfg *Config) unwired() error {
+	var errs []error
+
+	add := func(cond bool, option, missing string) {
+		if cond {
+			errs = append(errs, fmt.Errorf(
+				"pepper: %s is not implemented yet — %s. Remove the option, or track "+
+					"docs/SPEC.md for when it lands", option, missing))
+		}
+	}
+
+	add(cfg.TLS != nil, "WithTLS",
+		"the bus and worker transports run unencrypted and no code path reads the config")
+	add(cfg.Strategy != "", "WithStrategy",
+		"dispatch always takes the first ready worker of the group; no strategy is consulted")
+	add(cfg.MemoryBudget != "", "WithMemoryBudget",
+		"per-worker memory is not measured or enforced")
+	add(cfg.StreamCredits != DefaultStreamCredits, "WithStreamCredits",
+		"the credit window is chosen by each worker runtime and is not sent by the host")
+	add(cfg.BlobStore != nil, "WithBlobStore",
+		"blobs are staged locally; a remote backend is never consulted")
+
+	return errors.Join(errs...)
+}
+
+// validateTransport rejects transports that are named but not built. "" and
+// TransportAuto mean "pick the best available", and the only one available is TCP
+// loopback, which single-node mode already uses.
+func (cfg *Config) validateTransport() error {
+	switch cfg.Transport {
+	case "", TransportAuto, TransportTCPLoopback:
+		return nil
+	case TransportNanoMsg, TransportUnixSocket, TransportNamedPipe:
+		return fmt.Errorf(
+			"pepper: WithTransport(%q) is not implemented — %q is the only transport, "+
+				"and it is what single-node mode uses already",
+			cfg.Transport, TransportTCPLoopback)
+	default:
+		return fmt.Errorf(
+			"pepper: unknown transport %q — want %q (or %q)",
+			cfg.Transport, TransportTCPLoopback, TransportAuto)
+	}
+}
+
 // Option is a functional configuration option for pepper.New().
 type Option func(*Config)
 
 func WithCodec(c Codec) Option           { return func(cfg *Config) { cfg.Codec = c } }
 func WithTransport(t Transport) Option   { return func(cfg *Config) { cfg.Transport = t } }
 func WithTransportURL(url string) Option { return func(cfg *Config) { cfg.TransportURL = url } }
-func WithTLS(c *tls.Config) Option       { return func(cfg *Config) { cfg.TLS = c } }
+
+// WithTLS is not wired: transports run unencrypted and nothing reads the config,
+// so New() refuses it instead of accepting a setting it ignores.
+func WithTLS(c *tls.Config) Option { return func(cfg *Config) { cfg.TLS = c } }
 
 // WithAuthKeys sets the authorized worker Ed25519 public keys.
 // When set, workers must authenticate via challenge-response before
@@ -196,7 +268,10 @@ func WithRateLimit(enabled bool, ratePerCap float64, burstPerCap int) Option {
 }
 func WithLogger(l *ll.Logger) Option { return func(cfg *Config) { cfg.logger = l } }
 
-func WithMaxConcurrent(n int) Option            { return func(cfg *Config) { cfg.MaxConcurrent = n } }
+func WithMaxConcurrent(n int) Option { return func(cfg *Config) { cfg.MaxConcurrent = n } }
+
+// WithMemoryBudget is not wired: per-worker memory is not measured, so New()
+// refuses it rather than accept a ceiling it cannot enforce.
 func WithMemoryBudget(b string) Option          { return func(cfg *Config) { cfg.MemoryBudget = b } }
 func WithDefaultTimeout(d time.Duration) Option { return func(cfg *Config) { cfg.DefaultTimeout = d } }
 
@@ -212,10 +287,25 @@ func WithHeartbeatInterval(d time.Duration) Option {
 func WithShutdownTimeout(d time.Duration) Option {
 	return func(cfg *Config) { cfg.ShutdownTimeout = d }
 }
-func WithMaxRetries(n int) Option       { return func(cfg *Config) { cfg.MaxRetries = n } }
-func WithMaxHops(n uint8) Option        { return func(cfg *Config) { cfg.MaxHops = n } }
-func WithMaxCbDepth(n uint8) Option     { return func(cfg *Config) { cfg.MaxCbDepth = n } }
-func WithBlobDir(dir string) Option     { return func(cfg *Config) { cfg.BlobDir = dir } }
+func WithMaxRetries(n int) Option   { return func(cfg *Config) { cfg.MaxRetries = n } }
+func WithMaxHops(n uint8) Option    { return func(cfg *Config) { cfg.MaxHops = n } }
+func WithMaxCbDepth(n uint8) Option { return func(cfg *Config) { cfg.MaxCbDepth = n } }
+
+// WithBlobDir sets where blobs are staged on disk.
+func WithBlobDir(dir string) Option { return func(cfg *Config) { cfg.BlobDir = dir } }
+
+// WithBlobOrphanTTL sets how long a blob that was never closed survives. Blobs
+// closed with Blob.Close() are removed immediately. Default 24h.
+func WithBlobOrphanTTL(d time.Duration) Option {
+	return func(cfg *Config) {
+		if d > 0 {
+			cfg.BlobOrphanTTL = d
+		}
+	}
+}
+
+// WithStreamCredits is not wired: each worker runtime picks its own credit window
+// and the host never sends one, so New() refuses the value.
 func WithStreamCredits(n uint16) Option { return func(cfg *Config) { cfg.StreamCredits = n } }
 
 func WithPoisonPillThreshold(n int) Option {
@@ -223,11 +313,40 @@ func WithPoisonPillThreshold(n int) Option {
 }
 func WithPoisonPillTTL(d time.Duration) Option { return func(cfg *Config) { cfg.PoisonPillTTL = d } }
 func WithDebug(level DebugLevel) Option        { return func(cfg *Config) { cfg.Debug = level } }
-func WithInspector(path string) Option         { return func(cfg *Config) { cfg.InspectorPath = path } }
-func WithDLQ(d dlq.Backend) Option             { return func(cfg *Config) { cfg.DLQ = d } }
-func WithMetrics(s metrics.Sink) Option        { return func(cfg *Config) { cfg.Metrics = s } }
-func WithTracking(enabled bool) Option         { return func(cfg *Config) { cfg.Tracking = enabled } }
-func WithStrategy(s Strategy) Option           { return func(cfg *Config) { cfg.Strategy = s } }
+
+// WithInspector binds the inspector tap — the socket `pepper plugins` talks to.
+//
+// The address follows the shared grammar: unix:///path, file:///path, /path,
+// tcp://host:port. Without this option nothing is bound and every CLI command
+// fails to connect. Bind a concrete address here; discovery schemes (auto, mesh,
+// redis://, nats://) are client-side only.
+func WithInspector(addr string) Option { return func(cfg *Config) { cfg.InspectorAddr = addr } }
+
+// WithInspectorTimeout bounds how long the host waits on a client that stopped
+// reading a query reply. A ?timeout= in the bind address wins. Default 10s.
+func WithInspectorTimeout(d time.Duration) Option {
+	return func(cfg *Config) { cfg.InspectorTimeout = d }
+}
+
+// WithInspectorPublic allows binding the tap to a non-loopback TCP address.
+// The tap has no authentication: anything that can reach it can read every
+// payload on the wire. Treat this as "expose it deliberately".
+func WithInspectorPublic() Option { return func(cfg *Config) { cfg.InspectorPublic = true } }
+
+// WithInspectorName names this instance in the local registry and in mesh
+// announcements, so `--socket name@<name>` can pick it out. Names must be unique
+// per host: a live process already holding the name fails startup.
+func WithInspectorName(name string) Option {
+	return func(cfg *Config) { cfg.InspectorName = name }
+}
+
+func WithDLQ(d dlq.Backend) Option      { return func(cfg *Config) { cfg.DLQ = d } }
+func WithMetrics(s metrics.Sink) Option { return func(cfg *Config) { cfg.Metrics = s } }
+func WithTracking(enabled bool) Option  { return func(cfg *Config) { cfg.Tracking = enabled } }
+
+// WithStrategy is not wired: dispatch takes the first ready worker of the group,
+// so New() refuses the option rather than imply load balancing.
+func WithStrategy(s Strategy) Option { return func(cfg *Config) { cfg.Strategy = s } }
 
 // WithSession sets the session persistence backend.
 // If not set and WithCoord is used, a coord-backed session store is created
@@ -235,10 +354,11 @@ func WithStrategy(s Strategy) Option           { return func(cfg *Config) { cfg.
 func WithSession(s session.Store) Option { return func(cfg *Config) { cfg.Session = s } }
 
 // WithBlobStore sets the remote object store backend for distributed blob access.
-// Required in distributed mode (WithCoord) when workers on different machines
-// need to share large binary payloads (audio, video, images, model outputs).
 //
-//	pp, _ := pepper.New(
+// Not wired yet — blobs are staged locally, so New() refuses the option. The
+// signature stays so this is a drop-in once implemented:
+//
+//	pepper.New(
 //	    pepper.WithCoord(coord.NewRedis("redis://host:6379")),
 //	    pepper.WithTransportURL("redis://host:6379"),
 //	    pepper.WithBlobStore(&blob.S3Backend{
@@ -259,6 +379,29 @@ func WithBlobStore(b blob.RemoteBackend) Option { return func(cfg *Config) { cfg
 //	    pepper.WithTransportURL("redis://host:6379"),
 //	)
 func WithCoord(c coord.Store) Option { return func(cfg *Config) { cfg.Coord = c } }
+
+// WithCoordDSN enables distributed mode from a DSN, without the host importing
+// internal/coord:
+//
+//	pepper.New(pepper.WithCoordDSN("redis://127.0.0.1:6379"))
+//
+// Query parameters carry backend configuration, in the vocabulary the backend
+// already uses, plus one normalised alias — `timeout` is the dial timeout:
+//
+//	pepper.New(pepper.WithCoordDSN("redis://prod:6379?db=2&pool_size=20&timeout=2s"))
+//	pepper.New(pepper.WithCoordDSN("nats://prod:4222?timeout=2s"))
+//
+// It also fills TransportURL from the same DSN unless that was set explicitly,
+// so workers know where to connect, and it is what lets the inspector announce
+// its tap to the mesh (`--socket mesh`).
+func WithCoordDSN(dsn string) Option {
+	return func(cfg *Config) {
+		cfg.CoordDSN = dsn
+		if cfg.TransportURL == "" {
+			cfg.TransportURL = dsn
+		}
+	}
+}
 
 // Resource registers a named resource config for Python @resource workers.
 //

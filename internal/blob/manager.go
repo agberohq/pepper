@@ -18,7 +18,14 @@ type Manager struct {
 	reaper *jack.Reaper
 
 	mu    sync.RWMutex
-	blobs map[string]string
+	blobs map[string]blobEntry
+}
+
+// blobEntry tracks what the manager needs to report: where the file is, and how
+// big it is (so `pepper metrics` can show bytes in flight).
+type blobEntry struct {
+	path string
+	size int64
 }
 
 func NewManager(dir string, reaper *jack.Reaper) (*Manager, error) {
@@ -31,7 +38,7 @@ func NewManager(dir string, reaper *jack.Reaper) (*Manager, error) {
 	return &Manager{
 		dir:    dir,
 		reaper: reaper,
-		blobs:  make(map[string]string),
+		blobs:  make(map[string]blobEntry),
 	}, nil
 }
 
@@ -95,7 +102,7 @@ func (m *Manager) register(blobID, path string, size int64, ttl time.Duration, c
 	}
 
 	m.mu.Lock()
-	m.blobs[blobID] = path
+	m.blobs[blobID] = blobEntry{path: path, size: size}
 	m.mu.Unlock()
 
 	m.reaper.TouchAt(blobID, time.Now().Add(ttl))
@@ -109,14 +116,14 @@ func (m *Manager) keepAlive(blobID string, newExpiry time.Time) {
 
 func (m *Manager) remove(blobID string) {
 	m.mu.Lock()
-	path, ok := m.blobs[blobID]
+	entry, ok := m.blobs[blobID]
 	if ok {
 		delete(m.blobs, blobID)
 	}
 	m.mu.Unlock()
 
 	if ok {
-		_ = os.Remove(path)
+		_ = os.Remove(entry.path)
 	}
 	m.reaper.Remove(blobID)
 }
@@ -153,4 +160,15 @@ func (m *Manager) Len() int {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return len(m.blobs)
+}
+
+// Bytes is the total size of blobs currently held, for blobs.bytes_active.
+func (m *Manager) Bytes() int64 {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var total int64
+	for _, e := range m.blobs {
+		total += e.size
+	}
+	return total
 }

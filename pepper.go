@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/agberohq/pepper/internal/bus"
@@ -39,12 +40,81 @@ type Pepper struct {
 	logger         *ll.Logger
 	started        bool
 	stopped        bool
+
+	// inflightCaps counts in-flight requests per capability so the inflight
+	// gauge can be published as a value rather than a delta.
+	inflightCaps sync.Map // cap → *atomic.Int64
+
+	// streamsActive counts open bidi streams for the streams.active gauge.
+	streamsActive atomic.Int64
+}
+
+// metricTags builds the tag set for a request. An empty group is omitted rather
+// than published as `group=`.
+func metricTags(cap, group string) map[string]string {
+	tags := map[string]string{"cap": cap}
+	if group != "" {
+		tags["group"] = group
+	}
+	return tags
+}
+
+// inflight returns the per-capability inflight counter, creating it on first use.
+// Gauges are set rather than accumulated, so this count is what gets published.
+func (p *Pepper) inflight(cap string) *atomic.Int64 {
+	v, _ := p.inflightCaps.LoadOrStore(cap, new(atomic.Int64))
+	return v.(*atomic.Int64)
+}
+
+// inspectorMetrics makes sure the inspector has a snapshot source.
+//
+//   - no sink configured    → a fresh in-memory sink
+//   - NoopSink              → left alone (the host said "no metrics")
+//   - sink with Snapshot()  → left alone, it can report for itself
+//   - anything else         → wrapped in a Multi with an in-memory companion,
+//     so `pepper metrics` still works next to a Prometheus exporter
+func inspectorMetrics(current metrics.Sink) metrics.Sink {
+	switch s := current.(type) {
+	case nil:
+		return metrics.NewInMemory()
+	case metrics.NoopSink:
+		return s
+	case metrics.Snapshotter:
+		// Already able to answer for itself; keep the original Sink value.
+		return current
+	default:
+		return metrics.NewMulti(current, metrics.NewInMemory())
+	}
+}
+
+// Metrics returns a snapshot of the configured sink, or nil when it cannot
+// report one. The inspector serves this to `pepper metrics`.
+func (p *Pepper) Metrics() []metrics.Sample {
+	sn, ok := p.cfg.Metrics.(metrics.Snapshotter)
+	if !ok {
+		return nil
+	}
+	return sn.Snapshot()
 }
 
 func New(opts ...Option) (*Pepper, error) {
 	cfg := defaultConfig()
 	for _, opt := range opts {
 		opt(&cfg)
+	}
+	// The inspector CLI shows metrics, so make sure there is always something to
+	// show: an in-memory sink when the host configured none, or a companion sink
+	// next to an external exporter that cannot report a snapshot itself.
+	// Explicit pepper.WithMetrics(pepper.Noop()) still means "no metrics".
+	if cfg.InspectorAddr != "" {
+		cfg.Metrics = inspectorMetrics(cfg.Metrics)
+	}
+	// Refuse options that cannot take effect, before anything starts.
+	if err := cfg.validateTransport(); err != nil {
+		return nil, err
+	}
+	if err := cfg.unwired(); err != nil {
+		return nil, err
 	}
 	c, err := codec.Get(string(cfg.Codec))
 	if err != nil {
@@ -243,6 +313,25 @@ func (p *Pepper) dispatch(ctx context.Context, cap string, in core.In, opts ...C
 
 	if spec := p.reg.Get(cap); spec != nil && spec.Runtime == registry.RuntimePipeline {
 		p.logger.Fields("cap", cap, "group", o.group).Debug("dispatching pipeline request")
+		// Pipelines return before the per-request metrics below, so measure them
+		// here — otherwise the most expensive calls in the system are invisible.
+		if p.cfg.Metrics != nil {
+			tags := metricTags(cap, o.group)
+			p.cfg.Metrics.Counter(metrics.MetricRequestsTotal, 1, tags)
+			if o.group != "" {
+				if o.group != "" {
+					p.cfg.Metrics.Counter(metrics.MetricGroupDispatch, 1, map[string]string{"group": o.group})
+				}
+			}
+			p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, float64(p.inflight(cap).Add(1)), tags)
+			started := time.Now()
+			defer func() {
+				latMs := float64(time.Since(started).Milliseconds())
+				p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, float64(p.inflight(cap).Add(-1)), tags)
+				p.cfg.Metrics.Histogram(metrics.MetricRequestsLatencyMs, latMs, tags)
+				p.cfg.Metrics.Histogram(metrics.MetricPipelineLatencyMs, latMs, tags)
+			}()
+		}
 		return p.dispatchPipeline(ctx, spec, cap, in, o)
 	}
 
@@ -254,12 +343,22 @@ func (p *Pepper) dispatch(ctx context.Context, cap string, in core.In, opts ...C
 
 	p.logger.Fields("cap", cap, "corr_id", originID, "group", o.group, "timeout_ms", p.cfg.DefaultTimeout.Milliseconds()).Debug("dispatching request")
 
-	capTags := map[string]string{"cap": cap, "group": o.group}
+	capTags := metricTags(cap, o.group)
 
 	if p.cfg.Metrics != nil {
+		// Group dispatch: which group is being asked for work, and how often.
+		if o.group != "" {
+			if o.group != "" {
+				p.cfg.Metrics.Counter(metrics.MetricGroupDispatch, 1, map[string]string{"group": o.group})
+			}
+		}
 		p.cfg.Metrics.Counter(metrics.MetricRequestsTotal, 1, capTags)
-		p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, 1, capTags)
-		defer p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, -1, capTags)
+		// The gauge records a value, not a delta, so publish the running count
+		// per capability instead of +1/-1 (which any sink would just overwrite).
+		p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, float64(p.inflight(cap).Add(1)), capTags)
+		defer func() {
+			p.cfg.Metrics.Gauge(metrics.MetricRequestsInflight, float64(p.inflight(cap).Add(-1)), capTags)
+		}()
 	}
 
 	preEnv := p.buildEnvelope(originID, originID, cap, in, o)
@@ -317,6 +416,12 @@ func (p *Pepper) dispatch(ctx context.Context, cap string, in core.In, opts ...C
 				if p.cfg.Metrics != nil {
 					p.cfg.Metrics.Histogram(metrics.MetricRequestsLatencyMs, latMs, capTags)
 					p.cfg.Metrics.Counter(metrics.MetricRequestsHops, int64(result.Hop), capTags)
+					// Worker-side time separates "our overhead" from "their work".
+					if result.WorkerLatency > 0 {
+						p.cfg.Metrics.Histogram(metrics.MetricRequestsWorkerLatMs,
+							float64(result.WorkerLatency.Milliseconds()), capTags)
+					}
+					p.cfg.Metrics.Counter(metrics.MetricRequestsDelivery, int64(result.DeliveryCount), capTags)
 				}
 				hr := hooks.Result{Payload: result.payload, WorkerID: result.WorkerID, Cap: result.Cap, CapVer: result.CapVer, Hop: result.Hop, Meta: result.Meta, Err: result.Err}
 				final, _ := p.hooks.RunAfter(ctx, &env, mutatedIn, hr)

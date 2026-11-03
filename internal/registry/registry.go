@@ -175,27 +175,29 @@ func (r *Registry) TransactionalAdd(pluginName string, specs []*Spec) error {
 // the file's contents, so a rebuilt binary or an edited header is not "unchanged".
 func Fingerprint(spec *Spec) string {
 	h := sha256.New()
-	io.WriteString(h, spec.Name)
-	io.WriteString(h, "\x00")
-	io.WriteString(h, spec.Source)
-	io.WriteString(h, "\x00")
-	io.WriteString(h, spec.Version)
-	io.WriteString(h, "\x00")
-	io.WriteString(h, string(spec.Runtime))
-	io.WriteString(h, "\x00")
+	write := func(s string) { _, _ = io.WriteString(h, s) }
+
+	write(spec.Name)
+	write("\x00")
+	write(spec.Source)
+	write("\x00")
+	write(spec.Version)
+	write("\x00")
+	write(string(spec.Runtime))
+	write("\x00")
 
 	// Declared behaviour: groups, timing, concurrency, schema.
 	for _, g := range spec.Groups {
-		io.WriteString(h, g)
-		io.WriteString(h, ",")
+		write(g)
+		write(",")
 	}
-	fmt.Fprintf(h, "\x00timeout=%d,max=%d", spec.Timeout, spec.MaxConcurrent)
-	fmt.Fprintf(h, "\x00in=%v,out=%v", spec.InputSchema, spec.OutputSchema)
+	write(fmt.Sprintf("\x00timeout=%d,max=%d", spec.Timeout, spec.MaxConcurrent))
+	write(fmt.Sprintf("\x00in=%v,out=%v", spec.InputSchema, spec.OutputSchema))
 
 	// Content: stat always, hash the bytes when readable. An executable without
 	// read permission still gets size+mtime.
 	if fi, err := os.Stat(spec.Source); err == nil {
-		fmt.Fprintf(h, "\x00size=%d,mtime=%d", fi.Size(), fi.ModTime().UnixNano())
+		write(fmt.Sprintf("\x00size=%d,mtime=%d", fi.Size(), fi.ModTime().UnixNano()))
 		if fi.Mode().IsRegular() {
 			if f, err := os.Open(spec.Source); err == nil {
 				_, _ = io.Copy(h, f)

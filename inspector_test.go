@@ -125,7 +125,7 @@ func TestInspectorStreamsDispatches(t *testing.T) {
 	var sawOut, sawBack bool
 	deadline := time.Now().Add(5 * time.Second)
 	buf := make([]byte, 64<<10)
-	for time.Now().Before(deadline) && !(sawOut && sawBack) {
+	for time.Now().Before(deadline) && (!sawOut || !sawBack) {
 		_ = conn.SetReadDeadline(time.Now().Add(time.Second))
 		n, err := conn.Read(buf)
 		if err != nil {

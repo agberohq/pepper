@@ -13,10 +13,10 @@ the deployment pattern that needs it: orchestration in Go, while the code that
 does the real work is a Python model, a Julia solver, a Rust crate, or a native
 CLI tool like `ffmpeg`. Teams usually bridge that gap with REST/gRPC wrappers
 and hand-rolled containers, then re-implement retries, streaming and monitoring
-in every wrapper — and they drift apart.
+in every wrapper, and they drift apart.
 
-Pepper turns all of it — Python scripts, Rust and Julia code, Node.js modules,
-CLI binaries, HTTP/LLM APIs, MCP servers, and plain Go functions — into the
+Pepper turns Python scripts, Rust and Julia code, Node.js modules,
+CLI binaries, HTTP/LLM APIs, MCP servers, and plain Go functions into the
 same thing: a **capability you call by name** over a message bus. ML and LLM
 workloads are a major (but not the only) target; unrelated native tools work
 just as well. Routing, deadlines, retries, streaming, backpressure, poison-pill
@@ -26,40 +26,11 @@ detection, and observability are implemented once at the router.
   works whether the handler is a Go closure, a Python class, an `ffmpeg`
   invocation, or `api.openai.com`.
 - **Large payloads without base64.** Base64 inflates payloads by ~33%; blobs
-  skip it. Bytes are written once and passed by reference — in shared memory on
-  Linux — so Python and Rust can map the same file without receiving a copy
+  skip it. Bytes are written once and passed by reference, in shared memory on
+  Linux, so Python and Rust can map the same file without receiving a copy
   (see the blob caveats below for macOS/Windows).
 - **Local first, cluster later.** Single node with zero external services by
   default. Point it at Redis or NATS when you need more nodes.
-
-> **Status:** early and actively developed; no tagged release yet. The table
-> below is the authoritative list of what is wired up today — please read it
-> before designing around a feature.
-
-## Status
-
-| Area | State |
-|---|---|
-| Python / Julia / Node.js / **Rust** / Go / CLI / HTTP / MCP capabilities | working |
-| Typed calls, `Exec`, `All`, async `Execute`/`Process[Out]` | working, covered end to end |
-| Server streaming and bidirectional streaming | working with credit-based flow control (Go + Python; Rust emits server-side chunks) |
-| Pipelines: `Pipe`, `Transform`, `PipeReturn` | working |
-| Pipelines: `PipeScatter` gather, branch stages | `Compose` rejects them with a clear error until the router can gather/branch |
-| Blobs on one node, or across nodes sharing a filesystem | working |
-| Blobs through S3 / an object store | local staging works; `blob.S3Backend` exists but `WithBlobStore` is refused by `New()` until it is wired |
-| Poison pill detection, DLQ, retries, deadlines, worker recycling | working |
-| Per-worker circuit breaker | working, opt-in via `WithCircuitBreaker(threshold, openFor)` (disabled by default) |
-| Worker authentication (Ed25519 challenge-response) | working, opt-in via `WithAuthKeys` |
-| Per-capability rate limiting | working, opt-in via `WithRateLimit` |
-| Health data (`Pepper.Health()`) | working, returns `HealthStatus` struct |
-| Sessions, in-memory or coord-backed | working |
-| `pepper.CodecJSON` with script workers | refused at `Register` with an explicit error (script runtimes speak msgpack) |
-| Redis / NATS / Mula coordination | working (NATS uses prefix-based subscriptions); DSN query parameters honoured, `?timeout=` normalised |
-| Wire inspector (`pepper inspect` + `inspect` package) | `pepper.WithInspector(addr)` binds the socket — unix or loopback TCP, `?timeout=` supported — and answers every CLI query (plugins/status/schema/process/metrics). `pepper inspect` streams dispatch and reply events, filtered by cap/group/worker/runtime/type/hop |
-| Rust runtime | multi-capability workers, compile-on-boot from `Start()`, `// pepper:deps`, server streaming, real concurrency, auth, cached/prebuilt runs without cargo |
-| Rust runtime: `pepper.call()` callbacks, Redis/NATS worker transport | Python-only today |
-| `WithTLS`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits`, `WithBlobStore` | declared, not wired — `New()` now **refuses** them instead of ignoring them |
-| `WithTransport` | only TCP loopback exists (what `auto` already picks); other transports are refused by `New()` |
 
 ---
 
@@ -202,11 +173,11 @@ succeeds and that `PEEPER_HOME` points at the directory holding `runtime.py`.
 
 Three independent layers, often confused for one:
 
-- **Codec** — how payloads are serialised (`msgpack` by default, `json` opt-in).
-- **Transport / bus** — how a node talks to its own worker processes and to
+- **Codec:** how payloads are serialised (`msgpack` by default, `json` opt-in).
+- **Transport / bus:** how a node talks to its own worker processes and to
   other nodes. Chosen for you: an in-process Mula TCP bus on a single node, or
   the coord backend when you set `WithCoord`.
-- **Coord** — the shared store used for registry replication, distributed
+- **Coord:** the shared store used for registry replication, distributed
   sessions and cross-node pub/sub: `mula` (built-in, memberlist-based), `redis`,
   or `nats` (JetStream).
 
@@ -220,8 +191,7 @@ retries, deadlines, poison-pill tracking and result correlation.
 
 Every runtime registers through the same call: `pp.Register(capability, opts...)`.
 
-**Script file** — runtime inferred from the extension
-(`.py`, `.jl`, `.js`, `.mjs`, `.rs`):
+**Script file** (runtime inferred from the extension `.py`, `.jl`, `.js`, `.mjs`, `.rs`):
 
 ```go
 pp.Register(pepper.Script("speech.transcribe", "./caps/transcribe.py"))
@@ -238,15 +208,15 @@ pp.Register(pepper.Script("speech.transcribe", "./caps/transcribe.py").
     Config(map[string]any{"model_size": "small"}))
 ```
 
-**Directory** — every script under `./caps` becomes a capability, named from its
-path (`nlp/embed.py` → `nlp.embed`). Mixed-language directories work; hidden
+**Directory**: every script under `./caps` becomes a capability, named from its
+path (`nlp/embed.py` maps to `nlp.embed`). Mixed-language directories work; hidden
 files, `node_modules`, and the runtime's own `runtime.*`/`cap.*` files are skipped.
 
 ```go
 pp.Register(pepper.Dir("./caps").Groups("gpu"))
 ```
 
-**Go function** — in-process, no subprocess, no serialisation of your types:
+**Go function**: in-process, no subprocess, no serialisation of your types:
 
 ```go
 type SumIn struct{ Values []float64 `json:"values"` }
@@ -261,7 +231,7 @@ pp.Register(pepper.Func("math.sum", func(ctx context.Context, in SumIn) (SumOut,
 }))
 ```
 
-**CLI binary** — the payload is written to a temp file and its path substituted
+**CLI binary**: the payload is written to a temp file and its path substituted
 for `{input}`; the result is read from the file substituted for `{output}`. Other
 placeholders are filled from the input map (`{audio_path}`). Use `Stdin`/`Stdout`
 for tools that speak JSON over stdio:
@@ -282,7 +252,7 @@ pp.Register(pepper.CLI("video.probe", "ffprobe", "-v", "quiet",
 
 Also available on CLI capabilities: `Args`, `WorkDir`, `Pool(n)`, `Env("KEY=v")`.
 
-**HTTP / adapter** — POST the input as JSON, receive JSON back:
+**HTTP / adapter**: POST the input as JSON, receive JSON back:
 
 ```go
 pp.Register(pepper.HTTP("sentiment.analyze", "https://api.example.com/sentiment"))
@@ -303,7 +273,7 @@ pp.Register(pepper.HTTP("llm.chat", "https://api.anthropic.com").
 pp.Register(pepper.HTTP("llm.chat", "http://localhost:11434").With(pepper.Ollama))
 ```
 
-**MCP server** — every tool the server exposes becomes a capability:
+**MCP server** (every tool the server exposes becomes a capability):
 
 ```go
 pp.Register(pepper.MCP("tools.browser", "https://mcp.example.com/sse"))
@@ -316,7 +286,7 @@ _ = pp.AdaptMCP("https://mcp.example.com/sse")
 
 ## Calling capabilities
 
-**Typed call** — the result is decoded into your struct through the active codec:
+**Typed call**: the result is decoded into your struct through the active codec:
 
 ```go
 type AnalysisOut struct {
@@ -333,14 +303,14 @@ result, err := pepper.Call[AnalysisOut]{
 
 > **Struct tags matter.** The default codec is msgpack and its decoder matches
 > `msgpack:"…"` tags. A result struct tagged only with `json:"…"` decodes
-> *silently* into zero values. Tag with `msgpack:"…"` (or both — that is what the
+> *silently* into zero values. Tag with `msgpack:"…"` (or both, which is what the
 > internal envelope does). `pepper.CodecJSON` exists for tooling, but the bundled
 > Python/Node/Julia runtimes expect msgpack, so it is not a drop-in alternative.
 
 `Call[Out]` also accepts `Group`, `Worker`, `Dispatch`, `Quorum`, `Deadline`,
 `Version` and `Meta`, and can be bound to a session with `.Session(sess)`.
 
-**Untyped call** — when there is no struct to decode into:
+**Untyped call**: for when there is no struct to decode into:
 
 ```go
 res, err := pp.Do(ctx, "sentiment.analyze", pepper.In{"text": "hello"})
@@ -348,7 +318,7 @@ score := res.AsFloat()   // AsString, AsJSON, AsInt, AsBool, AsBytes, AsBlob, In
 fmt.Println(res.WorkerID, res.Latency, res.Hop, res.Meta)
 ```
 
-**Fire-and-forget** — returns as soon as the request is published:
+**Fire-and-forget**: returns as soon as the request is published:
 
 ```go
 err := pepper.Exec{
@@ -357,7 +327,7 @@ err := pepper.Exec{
 }.Bind(pp).Do(ctx)
 ```
 
-**Parallel fan-out** — one goroutine per call, results in call order:
+**Parallel fan-out**: one goroutine per call, results in call order:
 
 ```go
 results, err := pepper.All[AnalysisOut](ctx, pp,
@@ -366,7 +336,7 @@ results, err := pepper.All[AnalysisOut](ctx, pp,
 )
 ```
 
-**Server streaming** — the channel closes when the worker stops yielding:
+**Server streaming**: the channel closes when the worker stops yielding:
 
 ```go
 ch, err := pepper.Call[TranscriptChunk]{
@@ -407,7 +377,7 @@ for chunk := range stream.Chunks(ctx) {
 }
 ```
 
-**Dispatch modes** — how many workers answer a single call:
+**Dispatch modes**: how many workers answer a single call:
 
 | Mode | Constant | Behaviour |
 |---|---|---|
@@ -429,7 +399,7 @@ two, err := pp.Group(ctx, "gpu", string(pepper.DispatchQuorum), "face.embed", in
 typed, err := pepper.Call[EmbedOut]{Cap: "face.embed", Input: in}.Bind(pp).Broadcast(ctx)
 ```
 
-**Ad-hoc Python** — run a snippet without registering a file:
+**Ad-hoc Python**: run a snippet without registering a file:
 
 ```go
 res, err := pp.Run(ctx, `
@@ -442,7 +412,7 @@ res, err := pp.Run(ctx, `
 
 ## Python capabilities
 
-Two equivalent forms — pick one per file.
+Two equivalent forms. Pick one per file.
 
 **Class form.** `@capability(...)` decorates a class: `setup(config)` runs once per
 worker at boot, `run(**inputs)` once per request, `teardown()` on shutdown.
@@ -548,13 +518,13 @@ function run(inputs::Dict)::Dict
 end
 ```
 
-Register them like any other script — `pepper.Script("search.web", "./caps/search.js")`,
-`pepper.Script("embed.text", "./caps/embed.jl")` — or let `pepper.Dir("./caps")` pick
+Register them like any other script (`pepper.Script("search.web", "./caps/search.js")`,
+`pepper.Script("embed.text", "./caps/embed.jl")`), or let `pepper.Dir("./caps")` pick
 them up by extension.
 
 ## Rust capabilities
 
-Rust capabilities are `.rs` files, registered exactly like the other runtimes — and
+Rust capabilities are `.rs` files, registered exactly like the other runtimes, and
 one worker serves **all** the files that share its groups, just as a Python worker
 serves several `.py` files. You never think about workers, compilation or caching:
 you register files.
@@ -632,8 +602,10 @@ input chunks arrive through `ctx.next_chunk()`.
 `$PEPPER_CACHE_DIR`; after that the cached binary runs directly (multi-stage Docker
 or air-gapped hosts just ship the cache and a prebuilt `pepper-worker`).
 
-**Still open** (tracked in the [status table](#status)): `pepper.call()` callbacks
-and Redis/NATS worker transport. See
+**Still open**: `pepper.call()` callbacks and Redis/NATS worker transport are
+Python-only today, and `Compose` rejects `PipeScatter` branch stages with a
+clear error until the router can gather them (both known limits, scoped in the
+repository backlog). See
 [`runtime/rust/README.md`](runtime/rust/README.md) for the full contract.
 
 ---
@@ -641,7 +613,7 @@ and Redis/NATS worker transport. See
 ## Pipelines
 
 A pipeline is a capability composed of stages, dispatched as a single call. The
-router runs `Transform` and `PipeReturn` stages inline — no extra network hop — and
+router runs `Transform` and `PipeReturn` stages inline (no extra network hop) and
 hands the payload to the next worker in the chain.
 
 ```go
@@ -670,7 +642,7 @@ Stage constructors:
 | `pepper.PipeReturn(value)` | router | short-circuit and return a fixed value |
 | `pepper.PipeScatter(cap)` | worker | ⚠️ stage type exists, but the router does not gather results yet |
 
-**Async execution with stage events** — requires `pepper.WithTracking(true)`:
+**Async execution with stage events** (requires `pepper.WithTracking(true)`):
 
 ```go
 pp, err := pepper.New(
@@ -730,18 +702,18 @@ In Python:
 from cap import read_blob
 
 def run(inputs):
-    pixels = read_blob(inputs["image"]).as_numpy()   # np.memmap — no copy
+    pixels = read_blob(inputs["image"]).as_numpy()   # np.memmap: no copy
     frame  = read_blob(inputs["image"]).as_cv2()     # decoded BGR image
     tensor = read_blob(inputs["image"]).as_torch()   # torch tensor
     raw    = read_blob(inputs["image"]).as_bytes()   # one copy
     return {"shape": list(pixels.shape)}
 ```
 
-Returning a blob from a worker works too — `pepper.new_blob(payload, dtype="float32",
-shape=[1, 768])` — and `Result.AsBlob()` picks it back up on the Go side.
+Returning a blob from a worker works too: `pepper.new_blob(payload, dtype="float32",
+shape=[1, 768])`, and `Result.AsBlob()` picks it back up on the Go side.
 
-**Where the "zero-copy" actually applies** — worth knowing before you design
-around it:
+**Where the "zero-copy" actually applies**: worth knowing before you design
+around it.
 
 - The blob file lives in `/dev/shm/pepper` on Linux when `/dev/shm` exists, and in
   a per-user temp/cache directory elsewhere (`pepper.WithBlobDir(dir)` overrides
@@ -749,14 +721,14 @@ around it:
   shared memory.
 - `as_numpy()` uses `np.memmap` **only when `dtype` and `shape` are set** on the
   reference; otherwise it reads the file into a buffer (one copy). Set them where
-  the blob is created — `pepper.new_blob(payload, dtype="float32", shape=[1, 768])`
-  in Python — for true zero-copy.
+  the blob is created, `pepper.new_blob(payload, dtype="float32", shape=[1, 768])`
+  in Python, for true zero-copy.
 - `Close()` deletes the file immediately. If you hold the reference across an
   async boundary, use `blob.KeepAlive(deadlineMs)` and let the orphan scanner
   (`DefaultBlobOrphanTTL`, 24h) clean up stragglers.
 - Multi-node: the reference is only a path, so it works across nodes that share a
   filesystem. Object-store transfer (`blob.S3Backend`) exists in the tree but
-  `pepper.WithBlobStore` is not wired up yet — do not rely on it.
+  `pepper.WithBlobStore` is not wired up yet, so do not rely on it.
 
 ---
 
@@ -809,18 +781,19 @@ Storage backends:
   error surfaces.
 - **Worker recycling.** `pepper.NewWorker("w-1").MaxRequests(10_000).MaxUptime(24*time.Hour)`
   drains and respawns a worker once it has served enough requests or lived long
-  enough — the standard fix for slow memory growth in ML workers.
+  enough; that is the standing fix for slow memory growth in ML workers.
 - **Load reporting.** Workers send heartbeats with their in-flight load and
   groups; the router uses them for readiness (`WorkerReady`, `WaitWorkerReady`)
   and liveness.
 - **Metrics.** `pepper.WithMetrics(pepper.Prometheus())` emits counters and
   histograms; `pepper.WithMetrics(pepper.Noop())` keeps the plumbing with zero
   cost.
-- **Wire inspector.** Turn it on in the host with `pepper.WithInspector(addr)` — that
-  option binds the tap; without it nothing listens and every CLI command fails.
+- **Wire inspector.** Turn on the host side with `pepper.WithInspector(addr)`.
+  That option binds the tap; without it nothing listens and every CLI command
+  fails.
   The address is shared with the CLI: `unix:///tmp/pepper-tap.sock`, a bare path,
   or `tcp://127.0.0.1:9100`. TCP is loopback-only unless you add
-  `pepper.WithInspectorPublic()` — the tap has no authentication.
+  `pepper.WithInspectorPublic()`. The tap has no authentication.
   Discovery is layered: every host writes a record to
   `${PEPPER_INSTANCES_DIR:-<user cache>/pepper/instances}`, so `pepper plugins` with
   no `--socket` finds the only local instance (`auto`), `name@<name>` picks one of
@@ -828,7 +801,7 @@ Storage backends:
   coordination backend (`pepper.WithCoordDSN(...)` turns the announcement on).
   `pepper inspect` streams events: one line when a request leaves the host and one
   when the reply comes back, with latency measured from the dispatch. Pipelines
-  are covered too — their stage results arrive on the pipe topic and are tapped
+  are covered too: their stage results arrive on the pipe topic and are tapped
   there. A full buffer drops events rather than slowing a request.
   See `example/08-inspector` for a host that enables it.
 
@@ -864,7 +837,7 @@ Storage backends:
 
 - **Health data.** `pp.Health()` returns a `HealthStatus` struct with worker
   counts, ready/dead states, open circuit breakers, in-flight requests, coord
-  connectivity, and stream drop counts. Pepper is a library — users expose the
+  connectivity, and stream drop counts. Pepper is a library; users expose the
   data via HTTP, gRPC, or any other mechanism.
 
 ---
@@ -873,31 +846,31 @@ Storage backends:
 
 Two things are shared across nodes, and they are configured separately:
 
-1. **Coord** — registry replication, session storage, and cross-node pub/sub and
+1. **Coord:** registry replication, session storage, and cross-node pub/sub and
    work distribution. Set with `pepper.WithCoord(...)`; also pass the same URL to
    `pepper.WithTransportURL(...)` so Python/Node/Julia workers know where to
    connect. Pepper refuses to start in distributed mode without it.
-2. **Bus / transport** — implied by the coord choice; you do not select it
+2. **Bus / transport:** implied by the coord choice; you do not select it
    directly. With no `WithCoord`, Pepper runs its own Mula TCP bus on
    `tcp://127.0.0.1:<free port>`, which is all a single node needs.
 
 | Coord | Constructor | URL | Notes |
 |---|---|---|---|
 | Mula (single node) | automatic | `tcp://127.0.0.1:<port>` | built in, no external service, Go↔worker IPC |
-| Mula cluster | `pepper.MulaCluster(bind, gossipPort, rpcPort, seeds)` | — | memberlist gossip for peer discovery; `pepper.Mula(url)` shares one bus between local instances |
+| Mula cluster | `pepper.MulaCluster(bind, gossipPort, rpcPort, seeds)` | none | memberlist gossip for peer discovery; `pepper.Mula(url)` shares one bus between local instances |
 | Redis | `pepper.Redis(url)` | `redis://host:6379` | needs a running Redis |
 | NATS | `pepper.NATS(url)` | `nats://host:4222` | needs JetStream (`nats-server -js`) |
 
-**Single node** — nothing to configure:
+**Single node** (nothing to configure):
 
 ```go
 pp, err := pepper.New(pepper.WithWorkers(pepper.NewWorker("w-1")))
 ```
 
-**Multi-node with NATS** — node A owns the workers, node B only routes:
+**Multi-node with NATS** (node A owns the workers, node B only routes):
 
 ```go
-// node A — owns the workers
+// node A owns the workers
 cA, err := pepper.NATS("nats://127.0.0.1:4222")
 if err != nil {
     log.Fatal(err)
@@ -908,7 +881,7 @@ ppA, err := pepper.New(
     pepper.WithWorkers(pepper.NewWorker("w-a").Groups("default")),
 )
 
-// node B — no workers, but sees the capabilities registered on node A
+// node B: no workers, but sees the capabilities registered on node A
 cB, err := pepper.NATS("nats://127.0.0.1:4222")
 ppB, err := pepper.New(
     pepper.WithCoord(cB),
@@ -921,7 +894,7 @@ coord-backed automatically once `WithCoord` is set, so a session created on node
 continues to work when the call lands on node A.
 
 Blobs are passed as file paths, so treat them as node-local unless the nodes share
-a filesystem — see [Blobs](#blobs).
+a filesystem (see [Blobs](#blobs)).
 
 ---
 
@@ -945,7 +918,7 @@ mine := pepper.Tools(schemas, func(s pepper.Schema) MyTool {
 })
 ```
 
-Tools returned by `pepper.Tools` are plain structs — hand them to your SDK and
+Tools returned by `pepper.Tools` are plain structs; hand them to your SDK and
 execute the returned tool calls with `pepper.Call`. The model itself can also be a
 capability, which keeps the whole agent loop inside the runtime:
 
@@ -991,9 +964,9 @@ Every option is a functional option on `pepper.New(...)`.
 | `pepper.Resource(name, cfg)` | none | config handed to Python `@resource` |
 | `WithAuthKeys(keys ...)` | none | Ed25519 challenge-response auth, opt-in |
 | `WithRateLimit(enabled, rate, burst)` | disabled | per-capability token bucket rate limiting |
-| `WithTransport(t)` | `auto` | only `auto`/`tcp` work — both mean TCP loopback; anything else is refused by `New()` |
+| `WithTransport(t)` | `auto` | only `auto`/`tcp` work (both mean TCP loopback); anything else is refused by `New()` |
 | `WithDebug(level)` | off | wire-level logging verbosity |
-| **Refused by `New()` until implemented:** `WithTLS`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits`, `WithBlobStore` | — | declared, not wired — startup fails with a message naming the option instead of ignoring it |
+| **Refused by `New()` until implemented:** `WithTLS`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits`, `WithBlobStore` | none | declared, not wired; startup fails with a message naming the option instead of ignoring it |
 | `WithInspector(addr)` | none | binds the inspector tap the `pepper` CLI talks to (`?timeout=` supported) |
 | `WithInspectorName(name)` | `<proc>-<pid>` | name in the local registry / mesh |
 | `WithInspectorTimeout(d)` | 10s | bounded write of a query reply; `?timeout=` in the address wins |
@@ -1038,7 +1011,7 @@ hotspots: router, coordination backends (memory, Redis, NATS), pending map,
 codec, bus, and blob manager. Use it to validate changes don't regress.
 
 The capability and plugin protocol is specified in [`docs/SPEC.md`](docs/SPEC.md)
-and worked through end to end in [`docs/TUTORIAL.md`](docs/TUTORIAL.md) —
+and worked through end to end in [`docs/TUTORIAL.md`](docs/TUTORIAL.md):
 envelope format, worker lifecycle, dispatch modes, discovery, invocation contracts.
 
 ## Development

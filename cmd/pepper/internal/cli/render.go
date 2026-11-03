@@ -40,7 +40,7 @@ func validateFormat(cmd, format string) string {
 // right-aligned, which is what you want for numbers.
 func renderTable(w io.Writer, headers []string, rows [][]string, rightAlign ...int) {
 	if len(rows) == 0 {
-		fmt.Fprintln(w, "No results.")
+		_, _ = fmt.Fprintln(w, "No results.")
 		return
 	}
 
@@ -86,10 +86,10 @@ func renderTable(w io.Writer, headers []string, rows [][]string, rightAlign ...i
 // `cut -f2` behaves.
 func renderPlain(w io.Writer, headers []string, rows [][]string) {
 	if len(headers) > 0 {
-		fmt.Fprintln(w, strings.Join(headers, "\t"))
+		_, _ = fmt.Fprintln(w, strings.Join(headers, "\t"))
 	}
 	for _, row := range rows {
-		fmt.Fprintln(w, strings.Join(row, "\t"))
+		_, _ = fmt.Fprintln(w, strings.Join(row, "\t"))
 	}
 }
 
@@ -128,7 +128,7 @@ func renderKV(w io.Writer, format string, title string, pairs []kv) {
 	}
 
 	if title != "" {
-		fmt.Fprintf(w, "%s\n", title)
+		_, _ = fmt.Fprintf(w, "%s\n", title)
 	}
 	renderRows(w, format, headers, rows)
 }

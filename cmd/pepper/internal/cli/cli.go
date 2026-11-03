@@ -54,13 +54,13 @@ func Run() {
 	parser.ShowHelpWithHFlag = true
 	parser.ShowVersionWithVersionFlag = false
 
-	// --- Global flags ---
+	// Global flags
 	socket := defaultSocket
 	parser.String(&socket, "s", "socket", "Inspector address: auto | mesh | name@<name> |\n"+
 		"unix:///path | /path | tcp://host:port | tcp://[::1]:port | redis:// | nats://\n"+
 		"(credentialed DSNs belong in PEPPER_SOCKET / PEPPER_MESH, not shell history)")
 
-	// --- Subcommands ---
+	// Subcommands
 
 	// Plugins
 	pluginsFormat := formatTable
@@ -174,13 +174,13 @@ func Run() {
 	}
 }
 
-// --- Plugins ---
+// Plugins
 
 func runPlugins(sock, format, group, runtimeFilter, order string) {
 	format = validateFormat("plugins", format)
 
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	req := queryRequest{Command: "plugins"}
 	if group != "" || runtimeFilter != "" {
@@ -217,7 +217,7 @@ func runPlugins(sock, format, group, runtimeFilter, order string) {
 	}
 	renderRows(os.Stdout, format, headers, rows)
 	if format == formatTable {
-		fmt.Fprintf(os.Stdout, "%d %s\n", len(plugins), plural(len(plugins), "capability", "capabilities"))
+		_, _ = fmt.Fprintf(os.Stdout, "%d %s\n", len(plugins), plural(len(plugins), "capability", "capabilities"))
 	}
 }
 
@@ -246,13 +246,13 @@ func sortPlugins(plugins []pluginInfo, order string) {
 	}
 }
 
-// --- Status ---
+// Status
 
 func runStatus(sock, format string) {
 	format = validateFormat("status", format)
 
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	var status statusInfo
 	if err := sendQuery(conn, queryRequest{Command: "status"}, &status); err != nil {
@@ -359,11 +359,11 @@ func coordState(s statusInfo) string {
 	return "healthy (single node)"
 }
 
-// --- Inspect ---
+// Inspect
 
 func runInspect(sock, format string, filters []string) {
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	// Build filter from flags
 	merged := inspectFilter{MinHop: -1}
@@ -415,7 +415,7 @@ func runInspect(sock, format string, filters []string) {
 	}
 }
 
-// --- Metrics ---
+// Metrics
 
 func runMetrics(sock, format, namePrefix, order string, top int, watch time.Duration) {
 	format = validateFormat("metrics", format)
@@ -465,7 +465,7 @@ func runMetrics(sock, format, namePrefix, order string, top int, watch time.Dura
 	renderRows(os.Stdout, format, headers, rows, 2, 3, 4)
 
 	if format == formatTable {
-		fmt.Fprintln(os.Stdout, metricsSummary(metrics))
+		_, _ = fmt.Fprintln(os.Stdout, metricsSummary(metrics))
 	}
 }
 
@@ -473,7 +473,7 @@ func runMetrics(sock, format, namePrefix, order string, top int, watch time.Dura
 // connection and closes it.
 func fetchMetrics(sock, namePrefix string) ([]metricEntry, error) {
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	req := queryRequest{Command: "metrics"}
 	if namePrefix != "" {
@@ -569,7 +569,7 @@ func watchMetrics(sock, format, namePrefix, order string, top int, every time.Du
 		}
 		renderRows(os.Stdout, format, headers, rows, 2, 3, 4)
 		if format == formatTable {
-			fmt.Fprintln(os.Stdout, metricsSummary(metrics))
+			_, _ = fmt.Fprintln(os.Stdout, metricsSummary(metrics))
 		}
 
 		select {
@@ -589,13 +589,13 @@ func stdoutIsTerminal() bool {
 	return info.Mode()&os.ModeCharDevice != 0
 }
 
-// --- Schema ---
+// Schema
 
 func runSchema(sock, capName, format string) {
 	format = validateFormat("schema", format)
 
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	var schema schemaInfo
 	if err := sendQuery(conn,
@@ -635,13 +635,13 @@ func runSchema(sock, capName, format string) {
 	}
 }
 
-// --- Process List ---
+// Process List
 
 func runProcessList(sock, format string) {
 	format = validateFormat("process list", format)
 
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	var processes []processInfo
 	if err := sendQuery(conn, queryRequest{Command: "process_list"}, &processes); err != nil {
@@ -677,17 +677,17 @@ func runProcessList(sock, format string) {
 	// PROGRESS (3) and ELAPSED (5) are the columns people scan for outliers.
 	renderRows(os.Stdout, format, headers, rows, 3)
 	if format == formatTable {
-		fmt.Fprintf(os.Stdout, "%d %s\n", len(processes), plural(len(processes), "process", "processes"))
+		_, _ = fmt.Fprintf(os.Stdout, "%d %s\n", len(processes), plural(len(processes), "process", "processes"))
 	}
 }
 
-// --- Process Show ---
+// Process Show
 
 func runProcessShow(sock, id, format string) {
 	format = validateFormat("process show", format)
 
 	conn := mustConnect(sock)
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	var proc processDetail
 	if err := sendQuery(conn,
@@ -737,7 +737,7 @@ func runProcessShow(sock, id, format string) {
 	renderRows(os.Stdout, format, headers, rows, 3)
 }
 
-// --- Version ---
+// Version
 
 // version is overridable at build time:
 //
@@ -796,7 +796,7 @@ func moduleVersion() string {
 	return info.Main.Version
 }
 
-// --- Connection helpers ---
+// Connection helpers
 
 // discoveryError explains why an address could not be resolved and what to try
 // next. Step numbers match the resolution order in _dev/discovery.md.
@@ -1038,7 +1038,7 @@ func (c *tapConn) deadline() time.Duration {
 	return queryTimeout
 }
 
-// --- Query protocol ---
+// Query protocol
 
 // The inspector answers one JSON line per connection and then closes it.
 const (
@@ -1116,7 +1116,7 @@ func readResponseLine(conn net.Conn) ([]byte, error) {
 	return line, nil
 }
 
-// --- Data types ---
+// Data types
 
 type pluginInfo struct {
 	Name    string   `json:"name"`
@@ -1223,7 +1223,7 @@ func parseFilterArg(arg string) inspectFilter {
 	return f
 }
 
-// --- Utilities ---
+// Utilities
 
 func encodeJSON(v any) {
 	enc := json.NewEncoder(os.Stdout)
@@ -1237,7 +1237,7 @@ func encodeJSON(v any) {
 func prettyJSON(w io.Writer, v any) {
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
-	enc.Encode(v)
+	_ = enc.Encode(v)
 }
 
 // formatTags renders tags in sorted order so a metric's tags do not shuffle

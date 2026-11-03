@@ -21,7 +21,7 @@ func (p *HeaderParser) Parse(path string) (map[string]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pepper/discovery: open %s: %w", path, err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	return p.parseReaderGeneric(bufio.NewReader(f), path)
 }

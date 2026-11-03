@@ -17,8 +17,15 @@ const (
 	natsWorkStream = "pepper-work"
 )
 
+// NewNATS connects with the default dial timeout. See NewFromDSN for DSN query
+// parameters.
 func NewNATS(url string) (Store, error) {
-	nc, err := nats.Connect(url, nats.Timeout(5*time.Second))
+	return NewNATSWithTimeout(url, DefaultDialTimeout)
+}
+
+// NewNATSWithTimeout connects with an explicit dial timeout.
+func NewNATSWithTimeout(url string, timeout time.Duration) (Store, error) {
+	nc, err := nats.Connect(url, nats.Timeout(timeout))
 	if err != nil {
 		return nil, fmt.Errorf("coord/nats: connect: %w", err)
 	}

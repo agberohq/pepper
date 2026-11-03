@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -123,6 +124,12 @@ func (p *Prober) probeWith(path, flag string, timeout time.Duration) (*PluginInf
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	// Anchor the path: a bare name is resolved through $PATH by exec.Command, so
+	// a plugin called "plugin" could probe /usr/bin/plugin instead.
+	if anchored, err := filepath.Abs(path); err == nil {
+		path = anchored
+	}
+
 	cmd := exec.CommandContext(ctx, path, flag) //nolint:gosec
 	// A killed plugin can leave a grandchild holding the stdout/stderr pipes,
 	// which would otherwise block Wait() long past the probe budget. WaitDelay
@@ -229,6 +236,7 @@ func CompileToSpecs(info *PluginInfo) ([]*CompiledSpec, error) {
 			Description:   cap.Description,
 			Source:        info.Source,
 			Groups:        cap.Groups,
+			Deps:          cap.Deps,
 			Timeout:       cap.Timeout,
 			MaxConcurrent: cap.MaxConcurrent,
 			InputSchema:   cap.InputSchema,
@@ -255,6 +263,15 @@ func compileInvocation(info *PluginInfo, inv Invocation) (Invocation, error) {
 		inv.Args = []string{"--invoke", "{cap}"}
 	}
 
+	// Resolve WorkDir against the executable now (docs/SPEC.md §5.5): the runner
+	// assigns it to cmd.Dir, where a relative value would resolve against the
+	// host's working directory.
+	if inv.WorkDir != "" && !filepath.IsAbs(inv.WorkDir) {
+		if dir := filepath.Dir(info.Source); dir != "" && dir != "." {
+			inv.WorkDir = filepath.Join(dir, inv.WorkDir)
+		}
+	}
+
 	inMode, err := normalizeInputMode(inv.InputMode)
 	if err != nil {
 		return inv, err
@@ -270,7 +287,13 @@ func compileInvocation(info *PluginInfo, inv Invocation) (Invocation, error) {
 	if outMode == "tempfile" && inv.OutputGlob == "" {
 		return inv, errors.New("output mode temp-file requires output_glob")
 	}
-	if usesPlaceholder(inv.Args, "{input}") && inMode != "tempfile" {
+	if inMode == "tempfile" && !usesPlaceholder(inv.Args, "{input}") {
+		// The runner writes the temp file, but with no {input} placeholder the
+		// tool never receives its path: the payload is silently discarded and
+		// every invocation fails downstream with no discovery-time signal.
+		return inv, errors.New("input mode temp-file requires {input} in args")
+	}
+	if inMode != "tempfile" && usesPlaceholder(inv.Args, "{input}") {
 		return inv, errors.New("{input} requires input mode temp-file")
 	}
 	if usesPlaceholder(inv.Args, "{output}") && outMode != "tempfile" {
@@ -375,6 +398,7 @@ type CompiledSpec struct {
 	Description   string
 	Source        string
 	Groups        []string
+	Deps          []string
 	Timeout       time.Duration
 	MaxConcurrent int
 	InputSchema   map[string]any

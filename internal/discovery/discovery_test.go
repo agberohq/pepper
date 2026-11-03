@@ -1,6 +1,7 @@
 package discovery
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -352,5 +353,176 @@ func TestWalkerMaxDepth(t *testing.T) {
 	}
 	if got := names(&Walker{}); len(got) != 3 {
 		t.Errorf("unlimited = %v, want 3 files", got)
+	}
+}
+
+// spec54Body is the describe response from docs/SPEC.md §5.4 byte-for-byte
+// (timeout as a duration string, snake_case keys). The decoder must accept it.
+const spec54Body = `{
+  "protocol": 1,
+  "name": "search.wiki-plugin",
+  "version": "1.0.0",
+  "description": "Wikipedia search integration",
+  "capabilities": [
+    {
+      "name": "search.wikipedia",
+      "version": "1.0.0",
+      "description": "Search Wikipedia",
+      "groups": ["search"],
+      "deps": ["pydantic>=2.0"],
+
+      "invocation": {
+        "args":   ["--invoke", "{cap}"],
+        "input":  "json-stdin",
+        "output": "json-stdout"
+      },
+
+      "timeout": "30s",
+      "max_concurrent": 4,
+
+      "input_schema":  { "type": "object" },
+      "output_schema": { "type": "object" }
+    }
+  ]
+}`
+
+func TestProbeDecodesSpecFiveFourResponse(t *testing.T) {
+	// Decode directly, the same call the prober makes after the protocol gate,
+	// then exercise the compiler like the prober does.
+	var info PluginInfo
+	if err := json.Unmarshal([]byte(spec54Body), &info); err != nil {
+		t.Fatalf("decode §5.4 body: %v", err)
+	}
+	info.Kind = KindExecutable
+	info.Source = "/opt/plugins/wiki-plugin"
+
+	specs, err := CompileToSpecs(&info)
+	if err != nil {
+		t.Fatalf("CompileToSpecs: %v", err)
+	}
+	if len(specs) != 1 {
+		t.Fatalf("specs = %d, want 1", len(specs))
+	}
+	s := specs[0]
+	if s.Timeout != 30*time.Second {
+		t.Errorf("timeout = %v, want 30s (string form)", s.Timeout)
+	}
+	if s.MaxConcurrent != 4 {
+		t.Errorf("max_concurrent = %d, want 4", s.MaxConcurrent)
+	}
+	if s.InputSchema == nil || s.OutputSchema == nil {
+		t.Error("schemas must survive the snake_case wire keys")
+	}
+	if len(s.Deps) != 1 || s.Deps[0] != "pydantic>=2.0" {
+		t.Errorf("deps = %v, want [pydantic>=2.0]", s.Deps)
+	}
+	if s.Groups == nil || len(s.Groups) != 1 || s.Groups[0] != "search" {
+		t.Errorf("groups = %v, want [search]", s.Groups)
+	}
+	if s.Invocation.InputMode != "json_stdin" || s.Invocation.OutputMode != "json_stdout" {
+		t.Errorf("modes = %q/%q, want json_stdin/json_stdout", s.Invocation.InputMode, s.Invocation.OutputMode)
+	}
+}
+
+func TestProbeDecodesTempFileInvocation(t *testing.T) {
+	// A plugin that declares temp-file I/O must compile to temp-file, not be
+	// defaulted into json_stdin/json_stdout.
+	body := `{
+  "protocol": 1, "name": "media", "capabilities": [{
+    "name": "media.convert",
+    "invocation": { "args": ["--in", "{input}", "--out", "{output}"],
+                    "input": "temp-file", "input_glob": "in-*.bin",
+                    "output": "temp-file", "output_glob": "out-*.bin" }
+  }]
+}`
+	var info PluginInfo
+	if err := json.Unmarshal([]byte(body), &info); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	info.Kind = KindExecutable
+	info.Source = "/opt/plugins/media"
+
+	specs, err := CompileToSpecs(&info)
+	if err != nil {
+		t.Fatalf("CompileToSpecs: %v", err)
+	}
+	inv := specs[0].Invocation
+	if inv.InputMode != "tempfile" || inv.OutputMode != "tempfile" {
+		t.Errorf("modes = %q/%q, want tempfile/tempfile", inv.InputMode, inv.OutputMode)
+	}
+	if inv.InputGlob != "in-*.bin" || inv.OutputGlob != "out-*.bin" {
+		t.Errorf("globs = %q/%q", inv.InputGlob, inv.OutputGlob)
+	}
+}
+
+func TestCompileToSpecsTempFileRequiresInput(t *testing.T) {
+	info := &PluginInfo{
+		Kind: KindExecutable, Name: "p", Source: "/p",
+		Capabilities: []PluginCapability{{
+			Name:       "p.one",
+			Invocation: Invocation{InputMode: "temp-file", InputGlob: "in-*.bin"},
+		}},
+	}
+	if _, err := CompileToSpecs(info); err == nil {
+		t.Error("temp-file input without {input} in args must be rejected")
+	}
+}
+
+func TestCompileInvocationWorkDirResolved(t *testing.T) {
+	// WorkDir must be made absolute against the executable's own directory at
+	// compile time: the CLI runner assigns WorkDir directly to cmd.Dir, where a
+	// relative value resolves against the host process's cwd instead.
+	body := `{
+  "protocol": 1, "name": "assets", "capabilities": [{
+    "name": "assets.load",
+    "invocation": { "args": ["--invoke", "{cap}"], "work_dir": "assets" }
+  }]
+}`
+	var info PluginInfo
+	if err := json.Unmarshal([]byte(body), &info); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	info.Kind = KindExecutable
+	info.Source = "/opt/plugins/assets/bundle"
+
+	specs, err := CompileToSpecs(&info)
+	if err != nil {
+		t.Fatalf("CompileToSpecs: %v", err)
+	}
+	wd := specs[0].Invocation.WorkDir
+	if !filepath.IsAbs(wd) {
+		t.Errorf("work_dir = %q, want absolute", wd)
+	}
+	// The executable is /opt/plugins/assets/bundle, so its directory is
+	// /opt/plugins/assets; "assets" resolves inside it (SPEC §5.5).
+	if want := filepath.Join("/opt/plugins/assets", "assets"); wd != want {
+		t.Errorf("work_dir = %q, want %q", wd, want)
+	}
+}
+
+func TestWalkerNestedErrorsPropagate(t *testing.T) {
+	// An unreadable nested directory must be reported on the root walker;
+	// walker copies must not fork the Errors slice into a dead branch.
+	root := t.TempDir()
+	nested := filepath.Join(root, "a", "locked")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "good.py"), []byte("# pepper:name = good\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Unreadable permissions on the nested dir keep ReadDir failing.
+	if err := os.Chmod(nested, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(nested, 0o755) })
+
+	w := &Walker{}
+	_, err := w.Walk(root)
+	if err != nil {
+		t.Fatalf("Walk: %v", err)
+	}
+	if len(w.Errors) == 0 {
+		t.Error("nested unreadable directory must be reported in Walker.Errors")
 	}
 }

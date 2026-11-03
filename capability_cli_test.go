@@ -279,3 +279,42 @@ func TestCLICapTempFileIO(t *testing.T) {
 		t.Errorf("Groups = %v, want [default]", specs[0].Groups)
 	}
 }
+
+// TestAttachDirectorySkipsInvalidDerivedName checks a file whose derived name is
+// invalid is skipped and reported, not fatal for the directory.
+func TestAttachDirectorySkipsInvalidDerivedName(t *testing.T) {
+	dir := t.TempDir()
+
+	good := filepath.Join(dir, "good.py")
+	if err := os.WriteFile(good, []byte("# pepper:name = good.echo\n"), 0o644); err != nil {
+		t.Fatalf("write good: %v", err)
+	}
+	// é sanitizes to '-', producing a name whose segment ends in a hyphen.
+	bad := filepath.Join(dir, "café.py")
+	if err := os.WriteFile(bad, []byte("def run(inputs):\n    pass\n"), 0o644); err != nil {
+		t.Fatalf("write bad: %v", err)
+	}
+
+	pp, err := New()
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer func() { _ = pp.Stop() }()
+
+	err = pp.Register(Attach(dir))
+	var derr *DiscoverError
+	if !errors.As(err, &derr) {
+		t.Fatalf("Register error = %v (%T), want *DiscoverError", err, derr)
+	}
+	if len(derr.Skipped) == 0 {
+		t.Fatal("skipped plugins must be reported")
+	}
+
+	all := pp.reg.All()
+	if len(all) != 1 {
+		t.Fatalf("registered %d capabilities, want 1 (good.echo)", len(all))
+	}
+	if all[0].Name != "good.echo" {
+		t.Errorf("registered %q, want good.echo", all[0].Name)
+	}
+}

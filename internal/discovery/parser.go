@@ -153,6 +153,7 @@ func ParsePluginInfo(path string, headers map[string]string) *PluginInfo {
 		Name:          name,
 		Description:   description,
 		Groups:        parseGroups(headers["groups"]),
+		Deps:          parseGroups(headers["deps"]),
 		Timeout:       parseDuration(headers["timeout"]),
 		MaxConcurrent: parseInt(headers["max_concurrent"], 0),
 		Invocation:    Invocation{Mode: InvocationScript},
@@ -192,9 +193,14 @@ func parseDuration(s string) time.Duration {
 	d, err := time.ParseDuration(s)
 	if err != nil {
 		// Try parsing as seconds
-		if secs, err := strconv.ParseFloat(s, 64); err == nil {
+		if secs, err := strconv.ParseFloat(s, 64); err == nil && secs >= 0 {
 			return time.Duration(secs * float64(time.Second))
 		}
+		return 0
+	}
+	if d < 0 {
+		// A negative timeout is a malformed value, not a request to run
+		// without timeout: fall back to the Pepper default, same as unreadable.
 		return 0
 	}
 	return d

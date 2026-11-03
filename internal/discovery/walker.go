@@ -16,7 +16,9 @@ type Walker struct {
 	Flat bool
 
 	// MaxDepth limits recursion depth. 0 means unlimited; 1 means the top-level
-	// directory only; 2 descends one level, and so on.
+	// directory only; 2 descends one level, and so on. Negative values behave
+	// exactly like 0 (unlimited) — they are accepted so a misconfigured
+	// expression cannot change the meaning silently.
 	MaxDepth int
 
 	// Glob patterns to match files (e.g., "*.py", "*.sh").
@@ -76,8 +78,11 @@ func (w *Walker) Walk(dir string) ([]*PluginInfo, error) {
 				// One unreadable subdirectory must not abort discovery of the
 				// whole tree; record it and keep going.
 				w.Errors = append(w.Errors, err)
-				continue
 			}
+			// subWalker got a *copy* of w.Errors (Go struct copy), so every
+			// error recorded inside the nested walk lives on the copy. Merge
+			// it back unconditionally, or nested errors vanish silently.
+			w.Errors = append(w.Errors, subWalker.Errors...)
 			result = append(result, sub...)
 			continue
 		}
@@ -223,6 +228,7 @@ var SkipFiles = map[string]bool{
 	"cap.py":       true,
 	"cap.jl":       true,
 	"cap.js":       true,
+	"transport.py": true,
 	"transport.jl": true,
 	"transport.js": true,
 }

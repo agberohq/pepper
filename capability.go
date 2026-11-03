@@ -461,6 +461,8 @@ func (a *attachCap) buildDirSpecs(dir string) ([]*registry.Spec, error) {
 		Filter:        a.opts.filter,
 		ProbeBinaries: a.opts.probeBinaries,
 		DescribeArgs:  a.opts.describeArgs,
+		// Attach(...).Probe().Timeout(d) applies to walked probes too.
+		ProbeTimeout: a.opts.timeout.String(),
 	}
 
 	plugins, err := walker.Walk(dir)
@@ -479,7 +481,11 @@ func (a *attachCap) buildDirSpecs(dir string) ([]*registry.Spec, error) {
 		}
 		moreSpecs, err := a.compilePluginInfo(info)
 		if err != nil {
-			return nil, err
+			// One broken plugin does not kill the directory (SPEC §3.6):
+			// record it and carry on.
+			a.skipped = append(a.skipped,
+				fmt.Errorf("pepper.Attach: %s: %w", info.Source, err))
+			continue
 		}
 		specs = append(specs, moreSpecs...)
 	}
@@ -543,6 +549,7 @@ func (a *attachCap) compilePluginInfo(info *discovery.PluginInfo) ([]*registry.S
 			Runtime:       runtime,
 			Source:        cs.Source,
 			Groups:        cs.Groups,
+			Deps:          cs.Deps,
 			Timeout:       cs.Timeout,
 			MaxConcurrent: cs.MaxConcurrent,
 			InputSchema:   cs.InputSchema,

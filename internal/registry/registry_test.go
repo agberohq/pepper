@@ -446,3 +446,36 @@ func TestConcurrentReads(t *testing.T) {
 		<-done
 	}
 }
+
+func TestTransactionalAddRejectsInCallDuplicates(t *testing.T) {
+	r := New()
+	err := r.TransactionalAdd("p", []*Spec{
+		{Name: "a"},
+		{Name: "a"},
+	})
+	if err == nil {
+		t.Fatal("in-call duplicate must be a conflict, not a silent overwrite")
+	}
+	if r.Get("a") != nil {
+		t.Error("a rejected transactional add must register nothing")
+	}
+}
+
+func TestTransactionalAddRollsBackNothing(t *testing.T) {
+	r := New()
+	if err := r.Add(&Spec{Name: "a"}); err != nil {
+		t.Fatal(err)
+	}
+	// Second spec conflicts with existing "a": first spec of this call ("b")
+	// must not have been registered either.
+	err := r.TransactionalAdd("p", []*Spec{{Name: "b"}, {Name: "a"}})
+	if err == nil {
+		t.Fatal("conflict with a registered capability must fail")
+	}
+	if r.Get("b") != nil {
+		t.Error("no spec of a failed transaction may become visible")
+	}
+	if r.Get("a") == nil {
+		t.Error("pre-existing capability must remain")
+	}
+}

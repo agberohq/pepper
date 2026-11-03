@@ -127,24 +127,29 @@ func (r *Registry) RemovePlugin(pluginName string) error {
 	return nil
 }
 
-// TransactionalAdd registers multiple capabilities atomically.
-// If any Add fails, all previously added specs are rolled back.
+// TransactionalAdd registers multiple capabilities atomically: nothing is
+// visible until every spec is validated and inserted under one lock. Duplicates
+// within the call are conflicts, not overwrites.
 func (r *Registry) TransactionalAdd(pluginName string, specs []*Spec) error {
 	r.mu.Lock()
 
-	// Check for conflicts first
-	var toAdd []*Spec
+	// Check for conflicts first: against what is registered and against
+	// earlier specs in this same call.
+	seen := make(map[string]struct{}, len(specs))
 	for _, spec := range specs {
 		if _, exists := r.caps[spec.Name]; exists {
 			r.mu.Unlock()
-			// Rollback any already-added specs
 			return fmt.Errorf("pepper/registry: capability %q already registered", spec.Name)
 		}
-		toAdd = append(toAdd, spec)
+		if _, dup := seen[spec.Name]; dup {
+			r.mu.Unlock()
+			return fmt.Errorf("pepper/registry: capability %q declared twice while registering plugin %q", spec.Name, pluginName)
+		}
+		seen[spec.Name] = struct{}{}
 	}
 
 	// All clear — add them
-	for _, spec := range toAdd {
+	for _, spec := range specs {
 		r.caps[spec.Name] = spec
 		if r.ownership[pluginName] == nil {
 			r.ownership[pluginName] = make(map[string]bool)
@@ -152,10 +157,12 @@ func (r *Registry) TransactionalAdd(pluginName string, specs []*Spec) error {
 		r.ownership[pluginName][spec.Name] = true
 	}
 
+	// Publish outside the lock, synchronously: publication is complete when
+	// this returns, matching the ordering Add provides.
+	publish := make([]*Spec, len(specs))
+	copy(publish, specs)
 	r.mu.Unlock()
-
-	// Publish outside the lock
-	for _, spec := range toAdd {
+	for _, spec := range publish {
 		r.publishCap(spec)
 	}
 

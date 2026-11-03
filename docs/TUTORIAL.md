@@ -386,6 +386,105 @@ result, err := pp.Call(ctx, "search.web", map[string]any{
 
 The `pepper` CLI provides inspection and monitoring capabilities.
 
+It talks to a Unix socket or a TCP port that **your application has to bind** —
+the CLI is just a client:
+
+```go
+pp, err := pepper.New(pepper.WithInspector("unix:///tmp/pepper-tap.sock"))
+pp, err := pepper.New(pepper.WithInspector("tcp://127.0.0.1:9100"))
+```
+
+Without that option nothing is bound, and every command fails with
+`no inspector at ... Is the host running with pepper.WithInspector(...)?`
+`example/08-inspector` is a host that turns it on; run it in one terminal and the
+commands below in another.
+
+`--socket` accepts the same grammar as `WithInspector`:
+
+| Value | Meaning |
+|---|---|
+| `unix:///path`, `file:///path`, `/path`, `./path` | Unix socket (all spellings fold to `unix://`) |
+| `tcp://127.0.0.1:9100`, `tcp://[::1]:9100` | TCP, IPv4 or bracketed IPv6 |
+| `127.0.0.1:9100` | bare TCP shorthand |
+| `path://tap.sock` | forces "this is a path" when there is no `/` to sniff — canonical form prints as `unix://./tap.sock` |
+| `auto` (default) | resolves through the chain below |
+| `name@build-worker` | one instance, by name, from the local registry |
+| `mesh` | taps announced on the coordination backend |
+| `redis://host:6379`, `nats://host:4222` | same, with the backend named explicitly |
+
+### Parameters ride on the scheme
+
+Every `://` form takes query parameters, so per-connection tuning needs no extra
+flag. One key is understood by transport addresses:
+
+| Parameter | Applies to | Meaning |
+|---|---|---|
+| `timeout=30s` | `unix://`, `path://`, `tcp://` | Dial and per-query deadline |
+
+```bash
+pepper plugins --socket 'tcp://127.0.0.1:9100?timeout=1s'   # give up fast
+pepper metrics --socket 'unix:///tmp/tap.sock?timeout=90s'   # wait out a slow probe
+```
+
+A misspelt or unknown key is an error, not a silent default:
+
+```
+inspector address "tcp://127.0.0.1:9199?timout=1s" has unsupported parameter
+"timout" — supported: timeout
+```
+
+On the server side the same parameter bounds how long a stuck client may hold a
+query reply open: `pepper.WithInspector("tcp://127.0.0.1:9100?timeout=30s")`.
+
+Coordination DSNs (`redis://`, `nats://`) take their backend's own parameters
+plus `timeout`, which is the dial timeout for both. Redis spells that option
+`dial_timeout`, so `?timeout=5s` is translated rather than rejected:
+
+```bash
+pepper plugins --socket 'redis://prod-redis:6379/0?timeout=2s'
+pepper status  --socket 'redis://prod-redis:6379?db=2&pool_size=20'
+pepper status  --socket 'nats://nats:4222?timeout=2s'
+PEPPER_COORD_DSN='redis://prod-redis:6379?timeout=2s' pepper.WithCoordDSN(...)
+```
+
+
+`auto` is the default and resolves in order, first hit wins:
+
+1. `PEPPER_SOCKET`, if set (operator override — always wins).
+2. The local instance registry: one live instance → use it; several → list them
+   and stop; none → continue.
+3. Taps announced on the coordination backend, using `PEPPER_MESH` or the `coord`
+   DSN stamped into a local record.
+4. An error telling you to enable the inspector.
+
+```bash
+pepper plugins                        # auto: just works when one instance runs
+pepper plugins --socket name@build-worker
+pepper plugins --socket mesh          # across machines, via Redis or NATS
+pepper status  --socket redis://prod-redis:6379
+```
+
+Every running host writes a record to
+`${PEPPER_INSTANCES_DIR:-<user cache dir>/pepper/instances}/<name>.json` and
+refreshes it every 30 s; a record whose process is gone is deleted on read, and
+one that stops heartbeating for 60 s is reported as stale rather than dialled.
+Set `pepper.WithInspectorName("build-worker")` to control the name, or leave it —
+the default is `<process name>-<pid>`, unique by construction.
+
+Enable mesh discovery by giving the host a coordination backend, which is what
+makes it announce:
+
+```go
+pp, err := pepper.New(
+    pepper.WithInspector("tcp://127.0.0.1:9100"),
+    pepper.WithCoordDSN("redis://127.0.0.1:6379"), // also announces the tap
+)
+```
+
+TCP binds loopback only; `WithInspectorPublic()` is the explicit opt-in for
+anything else, because the tap has no authentication. Discovery is read-only over
+the coordination backend — the CLI never writes there.
+
 ### 9.1. Installation
 
 ```bash
@@ -490,6 +589,24 @@ pepper inspect --filter hop=">0"
 pepper inspect --format json
 ```
 
+The tap shows the wire as you think about it: one line when a request leaves the
+host (`→ req`) and one when the reply comes back (`← res`, or `← err` with the
+code). `latency=` on a reply is measured from the dispatch, so it is the number
+you would otherwise have to infer from two timestamps.
+
+```
+15:04:05.123 → req   01HQ8Z9K2N  text.echo            group=default  dispatch=any    hop=0
+15:04:05.128 ← res   01HQ8Z9K2N  text.echo            worker=go-text_  latency=5ms hop=0
+```
+
+What reaches the tap: every dispatch the router hands to the bus, and every
+inbound frame the host decodes (responses, errors, stream chunks). It is
+observation only — a full buffer drops events rather than slowing a request.
+
+Note the pipes: the inspector socket is the same one `plugins`/`status` use, so
+`--socket` works here too, including `auto`, `name@`, `mesh` and `?timeout=`.
+
+
 ### 9.6. Viewing Schemas
 
 ```bash
@@ -507,7 +624,58 @@ pepper process list
 pepper process show 01HQ8Z9K2N4P6R8T0V2X4Z6B8D
 ```
 
-### 9.8. Version
+### 9.8. Metrics
+
+Metrics are where the terminal earns its keep: counters, gauges and latency
+percentiles in one view.
+
+```bash
+pepper metrics                               # everything, sorted by name
+pepper metrics --sort value --top 10         # the ten biggest, worth a look
+pepper metrics --name pepper.requests        # one family
+pepper metrics --watch 2s                    # refresh in place until Ctrl-C
+pepper metrics --format json                 # for a script
+```
+
+```
+┌────────────────────────────┬───────────┬───────┬───────┬──────┬──────────────────────┐
+│           METRIC           │   KIND    │ VALUE │ COUNT │ P95  │         TAGS         │
+├────────────────────────────┼───────────┼───────┼───────┼──────┼──────────────────────┤
+│ pepper.requests.inflight   │ gauge     │     1 │       │      │ cap=text.slow,group= │
+│ pepper.requests.latency_ms │ histogram │  1502 │     2 │ 1502 │ cap=text.slow,group= │
+│ pepper.requests.total      │ counter   │     3 │       │      │ cap=text.slow,group= │
+└────────────────────────────┴───────────┴───────┴───────┴──────┴──────────────────────┘
+3 metrics · 3 requests · 1 inflight · p95 1502.0ms
+```
+
+- **Counters** show a running total, **gauges** the current reading, and
+  **histograms** the observation count with mean in `VALUE` and tail latency in
+  `P95`. `min`, `max`, `p50` and `p99` are in `--format json`.
+- What fills the table: `pepper.requests.*` (total, inflight, latency, worker
+  latency, retries, hops, delivery count), `pepper.workers.*` (count, load,
+  requests served, crashes, respawns, recycled), `pepper.group.size` and
+  `group.dispatch_total`, `pepper.pipeline.*` (end-to-end, per-stage, errors),
+  `pepper.streams.*` (active, chunks, bytes), `pepper.blobs.*` (active, bytes
+  active, created, leaked), `pepper.transport.*` (bytes sent/recv, messages
+  dropped, frame errors) and `pepper.callbacks.*` (total, latency, errors).
+  Every constant in `internal/metrics/metrics.go` is emitted by the runtime —
+  if you add one, emit it in the same change.
+- `leaked_total` is the number of orphans found at **boot** (blob files a previous
+  process never cleaned). It is a counter, so it stays put: a non-zero value means
+  look in the blob dir, not that something is leaking right now.
+- `transport.bytes_*` counts what actually crossed the wire, including frames
+  between Go and workers, so it is the number to compare against the payload
+  sizes you expect.
+- `status` prints the same numbers as one line (`requests │ 3 total · 1 inflight ·
+  p95 1502.0ms`), so health and traffic are visible together.
+- With the inspector on, Pepper keeps a small in-memory sink so this works out of
+  the box. Pass `pepper.WithMetrics(pepper.Noop())` to opt out, or point it at
+  your own sink — an external exporter (Prometheus, for instance) is paired with
+  an in-memory companion so the CLI still has numbers to show.
+- Histograms keep a bounded sample window (2048 observations per metric, halved
+  by decimation when full), so a long-running host does not grow without limit.
+
+### 9.9. Version
 
 ```bash
 pepper version

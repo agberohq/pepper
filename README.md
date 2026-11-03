@@ -37,7 +37,7 @@ implemented once in the router — not again in every wrapper.
 | Pipelines: `Pipe`, `Transform`, `PipeReturn` | working |
 | Pipelines: `PipeScatter` gather, branch stages | `Compose` rejects them with a clear error until the router can gather/branch |
 | Blobs on one node, or across nodes sharing a filesystem | working |
-| Blobs through S3 / an object store | `blob.S3Backend` exists; `WithBlobStore` is not wired yet |
+| Blobs through S3 / an object store | local staging works; `blob.S3Backend` exists but `WithBlobStore` is refused by `New()` until it is wired |
 | Poison pill detection, DLQ, retries, deadlines, worker recycling | working |
 | Per-worker circuit breaker | working, opt-in via `WithCircuitBreaker(threshold, openFor)` (disabled by default) |
 | Worker authentication (Ed25519 challenge-response) | working, opt-in via `WithAuthKeys` |
@@ -45,11 +45,12 @@ implemented once in the router — not again in every wrapper.
 | Health data (`Pepper.Health()`) | working, returns `HealthStatus` struct |
 | Sessions, in-memory or coord-backed | working |
 | `pepper.CodecJSON` with script workers | refused at `Register` with an explicit error (script runtimes speak msgpack) |
-| Redis / NATS / Mula coordination | working (NATS uses prefix-based subscriptions) |
-| Wire inspector (`pepper inspect` + `inspect` package) | CLI and library exist; the runtime does not emit events to it yet |
+| Redis / NATS / Mula coordination | working (NATS uses prefix-based subscriptions); DSN query parameters honoured, `?timeout=` normalised |
+| Wire inspector (`pepper inspect` + `inspect` package) | `pepper.WithInspector(addr)` binds the socket — unix or loopback TCP, `?timeout=` supported — and answers every CLI query (plugins/status/schema/process/metrics). `pepper inspect` streams dispatch and reply events, filtered by cap/group/worker/runtime/type/hop |
 | Rust runtime | multi-capability workers, compile-on-boot from `Start()`, `// pepper:deps`, server streaming, real concurrency, auth, cached/prebuilt runs without cargo |
 | Rust runtime: `pepper.call()` callbacks, Redis/NATS worker transport | Python-only today |
-| `WithInspector`, `WithTLS`, `WithTransport`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits` | declared, not wired yet — see [configuration](#configuration) |
+| `WithTLS`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits`, `WithBlobStore` | declared, not wired — `New()` now **refuses** them instead of ignoring them |
+| `WithTransport` | only TCP loopback exists (what `auto` already picks); other transports are refused by `New()` |
 
 ---
 
@@ -806,12 +807,21 @@ Storage backends:
 - **Metrics.** `pepper.WithMetrics(pepper.Prometheus())` emits counters and
   histograms; `pepper.WithMetrics(pepper.Noop())` keeps the plumbing with zero
   cost.
-- **Wire inspector.** `cmd/pepper` ships the query/stream client (`pepper plugins`,
-  `pepper status`, `pepper process list|show`, `pepper metrics`, `pepper schema`,
-  `pepper inspect`, each with `--socket`, plus `--filter`/`--format` on `inspect`)
-  and `inspect.New(path)` is a working read-only event tap — but the runtime does
-  not feed it yet and `pepper.WithInspector` is not wired, so treat it as a
-  preview of the debugging workflow rather than a feature you can turn on today.
+- **Wire inspector.** Turn it on in the host with `pepper.WithInspector(addr)` — that
+  option binds the tap; without it nothing listens and every CLI command fails.
+  The address is shared with the CLI: `unix:///tmp/pepper-tap.sock`, a bare path,
+  or `tcp://127.0.0.1:9100`. TCP is loopback-only unless you add
+  `pepper.WithInspectorPublic()` — the tap has no authentication.
+  Discovery is layered: every host writes a record to
+  `${PEPPER_INSTANCES_DIR:-<user cache>/pepper/instances}`, so `pepper plugins` with
+  no `--socket` finds the only local instance (`auto`), `name@<name>` picks one of
+  several, and `mesh` / `redis://` / `nats://` enumerate taps announced on the
+  coordination backend (`pepper.WithCoordDSN(...)` turns the announcement on).
+  `pepper inspect` streams events: one line when a request leaves the host and one
+  when the reply comes back, with latency measured from the dispatch. Pipelines
+  are covered too — their stage results arrive on the pipe topic and are tapped
+  there. A full buffer drops events rather than slowing a request.
+  See `example/08-inspector` for a host that enables it.
 
 - **Hooks.** Middleware around every invocation, globally, per group, or per
   capability:
@@ -967,11 +977,19 @@ Every option is a functional option on `pepper.New(...)`.
 | `WithPoisonPillThreshold(n)` | 2 | worker crashes before blacklisting |
 | `WithPoisonPillTTL(d)` | 1h | blacklist duration |
 | `WithBlobDir(dir)` | `/dev/shm/pepper` (Linux) else temp | blob storage location |
+| `WithBlobOrphanTTL(d)` | 24h | how long a blob that was never closed survives |
 | `WithLogger(l)` | `ll.New("pepper")` | structured logger |
 | `pepper.Resource(name, cfg)` | none | config handed to Python `@resource` |
 | `WithAuthKeys(keys ...)` | none | Ed25519 challenge-response auth, opt-in |
 | `WithRateLimit(enabled, rate, burst)` | disabled | per-capability token bucket rate limiting |
-| `WithTransport`, `WithTLS`, `WithStrategy`, `WithStreamCredits`, `WithMemoryBudget`, `WithInspector`, `WithBlobStore`, `WithDebug` | — | declared, not wired yet |
+| `WithTransport(t)` | `auto` | only `auto`/`tcp` work — both mean TCP loopback; anything else is refused by `New()` |
+| `WithDebug(level)` | off | wire-level logging verbosity |
+| **Refused by `New()` until implemented:** `WithTLS`, `WithStrategy`, `WithMemoryBudget`, `WithStreamCredits`, `WithBlobStore` | — | declared, not wired — startup fails with a message naming the option instead of ignoring it |
+| `WithInspector(addr)` | none | binds the inspector tap the `pepper` CLI talks to (`?timeout=` supported) |
+| `WithInspectorName(name)` | `<proc>-<pid>` | name in the local registry / mesh |
+| `WithInspectorTimeout(d)` | 10s | bounded write of a query reply; `?timeout=` in the address wins |
+| `WithInspectorPublic()` | off | allow a non-loopback TCP bind (tap has no auth) |
+| `WithCoordDSN(dsn)` | none | `redis://`/`nats://` coordination, and announces the tap for `--socket mesh` |
 
 Call-level options: `WithCallGroup`, `WithCallWorker`, `WithCallDispatch`,
 `WithCallQuorum`, `WithCallVersion`, `WithCallSession`, `WithCallMaxHops`,

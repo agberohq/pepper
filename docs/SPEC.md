@@ -453,6 +453,22 @@ The registry tracks which plugin owns which capabilities via an ownership index.
 
 When a coord store (Redis, NATS) is attached, each `Add` publishes the spec to `pepper:cap:{name}`. `Remove` unpublishes via `coord.Store.Delete`.
 
+**DSN query parameters.** A coord DSN carries its backend's configuration in the query string, in the vocabulary the client library already uses (`db`, `pool_size`, TLS settings). One alias is normalised by `coord.NewFromDSN`:
+
+| Parameter | Backends | Meaning |
+|---|---|---|
+| `timeout=5s` | `redis://`, `nats://` | Dial timeout. Redis calls this option `dial_timeout`; the alias is rewritten so one spelling works everywhere. |
+
+Other parameters are passed through untouched. An unparsable `timeout` is a startup error — a wrong timeout must not degrade into a silent default. This same DSN is what `pepper.*` and the CLI accept, so `redis://host:6379?timeout=2s` means the same thing on both sides:
+
+```go
+pp, err := pepper.New(
+    pepper.WithCoordDSN("redis://prod-redis:6379?db=2&timeout=2s"),
+    pepper.WithTransportURL("redis://prod-redis:6379?db=2"),
+)
+```
+
+
 ---
 
 ## 8. Runtime

@@ -178,7 +178,10 @@ const (
 	shutdownWorkersBye = "workers.bye"
 	shutdownReqReaper  = "req.reaper.stop"
 	shutdownBlobReaper = "blob.reaper.stop"
-	shutdownBGCancel   = "bg.cancel"
+
+	// shutdownInspector closes the wire tap socket (pepper.WithInspector).
+	shutdownInspector = "inspector.close"
+	shutdownBGCancel  = "bg.cancel"
 )
 
 // shutdownWorkerPrefix namespaces per-worker teardown tasks.

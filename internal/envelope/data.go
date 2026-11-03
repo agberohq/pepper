@@ -16,6 +16,8 @@ const (
 	KeyMeta           = "meta"
 	KeyDeadlineMs     = "deadline_ms"
 	KeyGroups         = "groups"
+	KeyGroup          = "group"
+	KeyDispatch       = "dispatch"
 	KeyBlobs          = "_blobs"
 	KeyForwardTo      = "forward_to"
 	KeyGatherAt       = "gather_at"
@@ -42,6 +44,8 @@ func (e Data) Code() string      { v, _ := e[KeyCode].(string); return v }
 func (e Data) Message() string   { v, _ := e[KeyMessage].(string); return v }
 func (e Data) DeadlineMs() int64 { v, _ := e[KeyDeadlineMs].(float64); return int64(v) }
 func (e Data) Hop() uint8        { return toUint8(e[KeyHop]) }
+func (e Data) Group() string     { v, _ := e[KeyGroup].(string); return v }
+func (e Data) Dispatch() string  { v, _ := e[KeyDispatch].(string); return v }
 
 // Meta returns the envelope's meta map.
 // msgpack decodes nested dicts as map[any]any, not map[string]any, so we

@@ -23,22 +23,51 @@
 package inspect
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net"
 	"os"
+	"runtime/debug"
+	"strconv"
 	"sync"
 	"time"
+
+	"github.com/agberohq/pepper/internal/insaddr"
 )
 
+// buildVersion reports the module version this binary was built from.
+func buildVersion() string {
+	info, ok := debug.ReadBuildInfo()
+	if !ok || info.Main.Version == "" || info.Main.Version == "(devel)" {
+		return "devel"
+	}
+	return info.Main.Version
+}
+
 // Inspector mirrors wire events to connected inspector clients.
+// defaultQueryTimeout bounds a query reply write when the address asks for
+// nothing specific.
+const defaultQueryTimeout = 10 * time.Second
+
 type Inspector struct {
-	path     string
-	listener net.Listener
-	mu       sync.RWMutex
-	clients  map[net.Conn]*client
-	eventCh  chan Event
-	stopCh   chan struct{}
+	addr         insaddr.Address
+	listener     net.Listener
+	mu           sync.RWMutex
+	clients      map[net.Conn]*client
+	eventCh      chan Event
+	stopCh       chan struct{}
+	closeOnce    sync.Once
+	queryHandler QueryHandler
+	public       bool          // allow a non-loopback TCP bind
+	queryTimeout time.Duration // write deadline for a query reply
+
+	// Discovery: who this instance is, and where it says so.
+	name      string
+	coord     string // coordination DSN stamped into the record, for mesh lookup
+	version   string
+	startedAt time.Time
+	announcer Announcer
 }
 
 type client struct {
@@ -47,28 +76,177 @@ type client struct {
 	format string // "text" | "json"
 }
 
-// New creates an Inspector that listens on the given Unix socket path.
-func New(path string) (*Inspector, error) {
-	// Remove stale socket
-	_ = os.Remove(path)
+// Option customises the inspector at construction.
+type Option func(*Inspector)
 
-	ln, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, fmt.Errorf("inspect.New: listen %q: %w", path, err)
+// Name sets the instance name used in the local registry and in mesh
+// announcements. Defaults to <process name>-<pid>.
+func Name(n string) Option {
+	return func(ins *Inspector) { ins.name = n }
+}
+
+// CoordDSN stamps the coordination DSN into the instance record so `--socket
+// mesh` can find the backend without the operator passing it again.
+func CoordDSN(dsn string) Option {
+	return func(ins *Inspector) { ins.coord = dsn }
+}
+
+// WithAnnouncer publishes this instance to a coordination backend so CLIs on
+// other machines can discover it. Pass nil to stay local-only.
+func WithAnnouncer(a Announcer) Option {
+	return func(ins *Inspector) { ins.announcer = a }
+}
+
+// Public allows binding a TCP address that is not loopback. The tap has no
+// authentication, so this is explicit opt-in.
+func Public(allow bool) Option {
+	return func(ins *Inspector) { ins.public = allow }
+}
+
+// Timeout bounds how long the inspector waits while writing a query reply to a
+// client that stopped reading. A ?timeout= in the bind address wins.
+func Timeout(d time.Duration) Option {
+	return func(ins *Inspector) {
+		if d > 0 {
+			ins.queryTimeout = d
+		}
 	}
-	// Restrict access to owner only
-	_ = os.Chmod(path, 0600)
+}
+
+// New creates an Inspector that listens on the given address.
+//
+// The address uses the shared inspector grammar (see internal/insaddr):
+// unix:///path/tap.sock, file:///path/tap.sock, /path/tap.sock, tcp://host:port.
+// Discovery schemes (auto, mesh, name@x, redis://, nats://) are rejected here —
+// the host has to bind something concrete; only clients resolve discovery.
+func New(raw string, opts ...Option) (*Inspector, error) {
+	addr, err := insaddr.Parse(raw)
+	if err != nil {
+		return nil, fmt.Errorf("inspect.New: %w", err)
+	}
+	if addr.IsDiscovery() {
+		return nil, fmt.Errorf(
+			"inspect.New: %q is a discovery address — bind a concrete address "+
+				"(unix:///path or tcp://host:port); only clients resolve discovery", raw)
+	}
 
 	ins := &Inspector{
-		path:     path,
-		listener: ln,
-		clients:  make(map[net.Conn]*client),
-		eventCh:  make(chan Event, 1024),
-		stopCh:   make(chan struct{}),
+		addr:         addr,
+		clients:      make(map[net.Conn]*client),
+		eventCh:      make(chan Event, 1024),
+		stopCh:       make(chan struct{}),
+		queryTimeout: defaultQueryTimeout,
 	}
+	// ?timeout=30s in the bind address bounds how long a stuck client can hold
+	// a reply write open. It is applied after the options so the address — the
+	// thing the operator wrote most recently — wins over Timeout().
+	for _, o := range opts {
+		o(ins)
+	}
+	if d, ok := addr.Timeout(); ok {
+		ins.queryTimeout = d
+	}
+
+	if addr.Scheme == insaddr.SchemeTCP && !insaddr.IsLoopback(addr.Host) && !ins.public {
+		return nil, fmt.Errorf(
+			"inspect.New: refusing to bind %q — the tap has no authentication and "+
+				"%s is not loopback. Use tcp://127.0.0.1:port, or opt in with "+
+				"pepper.WithInspectorPublic()", addr.String(), addr.Host)
+	}
+
+	if addr.Scheme == insaddr.SchemeUnix {
+		// Remove a stale socket left by a crashed process.
+		_ = os.Remove(addr.Path)
+	}
+
+	ln, err := net.Listen(addr.Network(), addr.DialString())
+	if err != nil {
+		return nil, fmt.Errorf("inspect.New: listen %q: %w", addr.String(), err)
+	}
+	ins.listener = ln
+
+	if addr.Scheme == insaddr.SchemeUnix {
+		// Owner-only: the tap exposes every payload on the wire.
+		_ = os.Chmod(addr.Path, 0600)
+	}
+
+	// Defaults that need the bound address: name is <proc>-<pid>, version comes
+	// from the build, and the record is written once the tap actually listens.
+	if ins.name == "" {
+		ins.name = DefaultRecordName()
+	}
+	if ins.version == "" {
+		ins.version = buildVersion()
+	}
+	ins.startedAt = time.Now().UTC()
+
+	// Register locally so `auto` can find us. A name collision aborts startup:
+	// two instances sharing a name would fight over one record.
+	if err := WriteRecord(ins.record()); err != nil {
+		_ = ln.Close()
+		if addr.Scheme == insaddr.SchemeUnix {
+			_ = os.Remove(addr.Path)
+		}
+		return nil, err
+	}
+	// Announce to the mesh, if the host has a coordination backend.
+	_ = Announce(context.Background(), ins.announcer, ins.record())
+
 	go ins.acceptLoop()
 	go ins.broadcastLoop()
+	go ins.heartbeatLoop()
 	return ins, nil
+}
+
+// record is this instance as stored and announced.
+func (ins *Inspector) record() Record {
+	return Record{
+		Name:      ins.name,
+		PID:       os.Getpid(),
+		Addr:      ins.Addr(),
+		Coord:     ins.coord,
+		Version:   ins.version,
+		StartedAt: ins.startedAt,
+		UpdatedAt: time.Now().UTC(),
+	}
+}
+
+// heartbeatLoop refreshes the local record and the mesh announcement. Failures
+// are deliberately silent: losing a heartbeat degrades discovery, it does not
+// break the tap, and the sweep on the reader side covers the gap.
+func (ins *Inspector) heartbeatLoop() {
+	ticker := time.NewTicker(RegistryHeartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ins.stopCh:
+			return
+		case <-ticker.C:
+			rec := ins.record()
+			_ = WriteRecord(rec)
+			_ = Announce(context.Background(), ins.announcer, rec)
+		}
+	}
+}
+
+// Name is the instance name this tap registered under.
+func (ins *Inspector) Name() string { return ins.name }
+
+// Addr is the canonical address actually bound. For tcp://host:0 this contains
+// the port the kernel picked, which is what a client needs.
+func (ins *Inspector) Addr() string {
+	if ins.addr.Scheme == insaddr.SchemeTCP {
+		if tcp, ok := ins.listener.Addr().(*net.TCPAddr); ok {
+			bound := ins.addr
+			bound.Host = tcp.IP.String()
+			bound.Port = strconv.Itoa(tcp.Port)
+			if bound.Host == "::" || bound.Host == "0.0.0.0" {
+				bound.Host = ins.addr.Host // keep what the operator asked for
+			}
+			return bound.String()
+		}
+	}
+	return ins.addr.String()
 }
 
 // Emit sends an event to all connected inspector clients.
@@ -82,10 +260,26 @@ func (ins *Inspector) Emit(e Event) {
 	}
 }
 
-// Close shuts down the inspector.
+// Close shuts down the inspector, removes the socket file, the local registry
+// record and any mesh announcement.
 func (ins *Inspector) Close() error {
-	close(ins.stopCh)
-	return ins.listener.Close()
+	var err error
+	ins.closeOnce.Do(func() {
+		close(ins.stopCh)
+		err = ins.listener.Close()
+
+		// Withdraw before touching disk: a reader must stop finding us the
+		// moment we stop answering.
+		_ = Withdraw(context.Background(), ins.announcer, ins.name)
+		_ = RemoveRecord(ins.name)
+
+		// Leave no stale socket behind: the next start would have to clean it up,
+		// and until then `pepper ... --socket` would look like a live server.
+		if ins.addr.Scheme == insaddr.SchemeUnix {
+			_ = os.Remove(ins.addr.Path)
+		}
+	})
+	return err
 }
 
 func (ins *Inspector) acceptLoop() {
@@ -121,8 +315,9 @@ func (ins *Inspector) handleClient(conn net.Conn) {
 	}
 	if json.Unmarshal(buf[:n], &queryMsg) == nil && queryMsg.Query {
 		// Query mode — handle and respond, then close
-		resp := handleQuery(queryMsg.Command, queryMsg.Filters, queryMsg.Args)
+		resp := ins.handleQuery(queryMsg.Command, queryMsg.Filters, queryMsg.Args)
 		data, _ := json.Marshal(resp)
+		_ = conn.SetWriteDeadline(time.Now().Add(ins.queryTimeout))
 		_, _ = conn.Write(append(data, '\n'))
 		_ = conn.Close()
 		return
@@ -197,27 +392,33 @@ func (ins *Inspector) broadcast(e Event) {
 	}
 }
 
-// queryResponse is the JSON response for query-mode requests.
-type queryResponse struct {
+// Response is the reply to a query-mode request.
+type Response struct {
 	Error string `json:"error,omitempty"`
 	Data  any    `json:"data,omitempty"`
 }
 
-// handleQuery processes a query-mode request and returns a response.
-// By default, it returns an error indicating the query is not handled.
-// The Inspector can be given a QueryHandler to customize responses.
-var queryHandler func(command string, filters map[string]string, args map[string]string) queryResponse
+// QueryHandler answers query-mode requests — plugins, status, metrics and the
+// like. It is installed by the host, which owns the live state.
+type QueryHandler func(command string, filters map[string]string, args map[string]string) Response
 
-// SetQueryHandler installs a custom handler for query-mode requests.
-// This allows the host application to provide live data (plugins, status, etc.)
-// through the inspector socket.
-func SetQueryHandler(h func(string, map[string]string, map[string]string) queryResponse) {
-	queryHandler = h
+// SetQueryHandler installs the handler used for query-mode requests on this
+// inspector. It is a method rather than a package global so a host that runs two
+// inspectors does not have them overwrite each other's handler.
+func (ins *Inspector) SetQueryHandler(h QueryHandler) {
+	ins.mu.Lock()
+	ins.queryHandler = h
+	ins.mu.Unlock()
 }
 
-func handleQuery(command string, filters map[string]string, args map[string]string) queryResponse {
-	if queryHandler != nil {
-		return queryHandler(command, filters, args)
+func (ins *Inspector) handleQuery(command string, filters, args map[string]string) Response {
+	ins.mu.RLock()
+	h := ins.queryHandler
+	ins.mu.RUnlock()
+	if h == nil {
+		return Response{
+			Error: fmt.Sprintf("query %q not handled — the host did not install an inspector query handler", command),
+		}
 	}
-	return queryResponse{Error: fmt.Sprintf("query %q not handled — no QueryHandler installed", command)}
+	return h(command, filters, args)
 }

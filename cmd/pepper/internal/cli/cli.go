@@ -18,30 +18,46 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"os"
+	"os/signal"
 	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/agberohq/pepper/inspect"
+	"github.com/agberohq/pepper/internal/coord"
+	"github.com/agberohq/pepper/internal/insaddr"
 	"github.com/integrii/flaggy"
 )
 
 // Run parses flags and dispatches to the selected subcommand.
 func Run() {
+	// flaggy panics on an empty positional value ("can't add parsed value with
+	// no key or value"), which is easy to hit with an unquoted shell variable
+	// like `pepper process show $ID`. Refuse it with something readable.
+	for _, arg := range os.Args[1:] {
+		if arg == "" {
+			fatalf("empty argument — check your quoting (e.g. \"$ID\")")
+		}
+	}
+
 	parser := flaggy.NewParser("pepper")
 	parser.ShowHelpWithHFlag = true
 	parser.ShowVersionWithVersionFlag = false
 
 	// --- Global flags ---
-	socket := "/tmp/pepper-tap.sock"
-	parser.String(&socket, "s", "socket", "Unix socket path for Pepper inspector")
+	socket := defaultSocket
+	parser.String(&socket, "s", "socket", "Inspector address: auto | unix:///path | /path | tcp://host:port\n"+
+		"(discovery via mesh | name@<name> | redis:// | nats:// is planned)")
 
 	// --- Subcommands ---
 
@@ -74,10 +90,16 @@ func Run() {
 	// Metrics
 	metricsFormat := formatTable
 	metricsName := ""
+	metricsSort := "name"
+	metricsTop := 0
+	metricsWatch := 0 * time.Second
 	metricsCmd := flaggy.NewSubcommand("metrics")
 	metricsCmd.Description = "Query metrics from the running instance"
 	metricsCmd.String(&metricsFormat, "F", "format", "Output format: table, json, plain")
 	metricsCmd.String(&metricsName, "n", "name", "Filter by metric name prefix")
+	metricsCmd.String(&metricsSort, "o", "sort", "Sort by: name, value")
+	metricsCmd.Int(&metricsTop, "t", "top", "Show only the top N metrics")
+	metricsCmd.Duration(&metricsWatch, "w", "watch", "Refresh every interval until Ctrl-C (e.g. 2s)")
 
 	// Schema
 	schemaCap := ""
@@ -136,7 +158,7 @@ func Run() {
 	} else if inspectCmd.Used {
 		runInspect(socket, inspectFormat, inspectFilters)
 	} else if metricsCmd.Used {
-		runMetrics(socket, metricsFormat, metricsName)
+		runMetrics(socket, metricsFormat, metricsName, metricsSort, metricsTop, metricsWatch)
 	} else if schemaCmd.Used {
 		runSchema(socket, schemaCap, schemaFormat)
 	} else if processListCmd.Used {
@@ -252,6 +274,58 @@ func runStatus(sock, format string) {
 		{"stream dropped", fmt.Sprint(status.StreamDropped)},
 	}
 	renderKV(os.Stdout, format, "", pairs)
+
+	// Metrics turn the counters above into something actionable — traffic and
+	// tail latency next to worker health.
+	if m, err := fetchMetrics(sock, ""); err == nil {
+		if line := metricsStatusLine(m); line != "" {
+			renderKV(os.Stdout, format, "", []kv{{"requests", line}})
+		}
+	}
+}
+
+// metricsStatusLine condenses the request metrics into one readable line.
+func metricsStatusLine(metrics []metricEntry) string {
+	var total, inflight, retries int64
+	var p95, p99 float64
+	found := false
+	for _, m := range metrics {
+		switch m.Name {
+		case "pepper.requests.total":
+			total += int64(m.Value)
+			found = true
+		case "pepper.requests.inflight":
+			inflight += int64(m.Value)
+			found = true
+		case "pepper.requests.retries":
+			retries += int64(m.Value)
+		case "pepper.requests.latency_ms":
+			if m.P95 > p95 {
+				p95 = m.P95
+			}
+			if m.P99 > p99 {
+				p99 = m.P99
+			}
+		}
+	}
+	if !found {
+		return ""
+	}
+
+	parts := []string{
+		fmt.Sprintf("%d total", total),
+		fmt.Sprintf("%d inflight", inflight),
+	}
+	if retries > 0 {
+		parts = append(parts, fmt.Sprintf("%d retries", retries))
+	}
+	if p95 > 0 {
+		parts = append(parts, fmt.Sprintf("p95 %.1fms", p95))
+	}
+	if p99 > 0 {
+		parts = append(parts, fmt.Sprintf("p99 %.1fms", p99))
+	}
+	return strings.Join(parts, " · ")
 }
 
 // healthVerdict turns raw counters into the one line an operator actually wants.
@@ -342,9 +416,61 @@ func runInspect(sock, format string, filters []string) {
 
 // --- Metrics ---
 
-func runMetrics(sock, format, namePrefix string) {
+func runMetrics(sock, format, namePrefix, order string, top int, watch time.Duration) {
 	format = validateFormat("metrics", format)
 
+	if watch > 0 {
+		watchMetrics(sock, format, namePrefix, order, top, watch)
+		return
+	}
+
+	metrics, err := fetchMetrics(sock, namePrefix)
+	if err != nil {
+		fatalf("metrics: %v", err)
+	}
+	sortMetrics(metrics, order)
+	if top > 0 && len(metrics) > top {
+		metrics = metrics[:top]
+	}
+
+	if format == formatJSON {
+		encodeJSON(metrics)
+		return
+	}
+
+	headers := []string{"METRIC", "KIND", "VALUE", "COUNT", "P95", "TAGS"}
+	rows := make([][]string, 0, len(metrics))
+	for _, m := range metrics {
+		count := ""
+		p95 := ""
+		if m.Count > 0 {
+			count = fmt.Sprint(m.Count)
+			p95 = formatFloat(m.P95)
+		}
+		kind := m.Kind
+		if kind == "" {
+			kind = "counter"
+		}
+		rows = append(rows, []string{
+			m.Name,
+			kind,
+			formatFloat(m.Value),
+			count,
+			p95,
+			formatTags(m.Tags),
+		})
+	}
+	// VALUE, COUNT and P95 are numbers: right-align them.
+	renderRows(os.Stdout, format, headers, rows, 2, 3, 4)
+
+	if format == formatTable {
+		fmt.Fprintln(os.Stdout, metricsSummary(metrics))
+	}
+}
+
+// fetchMetrics opens its own connection: the inspector answers one query per
+// connection and closes it.
+func fetchMetrics(sock, namePrefix string) ([]metricEntry, error) {
 	conn := mustConnect(sock)
 	defer conn.Close()
 
@@ -355,22 +481,111 @@ func runMetrics(sock, format, namePrefix string) {
 
 	var metrics []metricEntry
 	if err := sendQuery(conn, req, &metrics); err != nil {
-		fatalf("metrics: %v", err)
+		return nil, err
 	}
-	sort.SliceStable(metrics, func(i, j int) bool { return metrics[i].Name < metrics[j].Name })
+	return metrics, nil
+}
 
-	if format == formatJSON {
-		encodeJSON(metrics)
-		return
+func sortMetrics(metrics []metricEntry, order string) {
+	switch strings.ToLower(strings.TrimSpace(order)) {
+	case "", "name":
+		sort.SliceStable(metrics, func(i, j int) bool { return metrics[i].Name < metrics[j].Name })
+	case "value":
+		sort.SliceStable(metrics, func(i, j int) bool {
+			if metrics[i].Value != metrics[j].Value {
+				return metrics[i].Value > metrics[j].Value // biggest first
+			}
+			return metrics[i].Name < metrics[j].Name
+		})
+	default:
+		fatalf("metrics: unknown --sort %q (want name or value)", order)
 	}
+}
 
-	headers := []string{"METRIC", "VALUE", "TAGS"}
-	rows := make([][]string, 0, len(metrics))
+// metricsSummary is the one line people actually read: traffic and tail latency.
+func metricsSummary(metrics []metricEntry) string {
+	var total, inflight, retries int64
+	p95 := 0.0
 	for _, m := range metrics {
-		rows = append(rows, []string{m.Name, formatFloat(m.Value), formatTags(m.Tags)})
+		switch m.Name {
+		case "pepper.requests.total":
+			total += int64(m.Value)
+		case "pepper.requests.inflight":
+			inflight += int64(m.Value)
+		case "pepper.requests.retries":
+			retries += int64(m.Value)
+		case "pepper.requests.latency_ms":
+			if m.P95 > p95 {
+				p95 = m.P95
+			}
+		}
 	}
-	// Column 1 is numeric: right-align it.
-	renderRows(os.Stdout, format, headers, rows, 1)
+	if total == 0 && inflight == 0 {
+		return fmt.Sprintf("%d metrics", len(metrics))
+	}
+	summary := fmt.Sprintf("%d metrics · %d requests · %d inflight", len(metrics), total, inflight)
+	if retries > 0 {
+		summary += fmt.Sprintf(" · %d retries", retries)
+	}
+	if p95 > 0 {
+		summary += fmt.Sprintf(" · p95 %.1fms", p95)
+	}
+	return summary
+}
+
+// watchMetrics refreshes the table in place until Ctrl-C.
+func watchMetrics(sock, format, namePrefix, order string, top int, every time.Duration) {
+	stop := make(chan os.Signal, 1)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(stop)
+
+	tty := stdoutIsTerminal()
+
+	for {
+		metrics, err := fetchMetrics(sock, namePrefix)
+		if err != nil {
+			fatalf("metrics: %v", err)
+		}
+		sortMetrics(metrics, order)
+		if top > 0 && len(metrics) > top {
+			metrics = metrics[:top]
+		}
+
+		if tty && format == formatTable {
+			fmt.Print("\033[H\033[2J") // home + clear
+		}
+		fmt.Printf("%s  (every %s — Ctrl-C to stop)\n", time.Now().Format("15:04:05"), every)
+
+		headers := []string{"METRIC", "KIND", "VALUE", "COUNT", "P95", "TAGS"}
+		rows := make([][]string, 0, len(metrics))
+		for _, m := range metrics {
+			count, p95 := "", ""
+			if m.Count > 0 {
+				count = fmt.Sprint(m.Count)
+				p95 = formatFloat(m.P95)
+			}
+			rows = append(rows, []string{m.Name, m.Kind, formatFloat(m.Value), count, p95, formatTags(m.Tags)})
+		}
+		renderRows(os.Stdout, format, headers, rows, 2, 3, 4)
+		if format == formatTable {
+			fmt.Fprintln(os.Stdout, metricsSummary(metrics))
+		}
+
+		select {
+		case <-stop:
+			fmt.Println()
+			return
+		case <-time.After(every):
+		}
+	}
+}
+
+func stdoutIsTerminal() bool {
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
 }
 
 // --- Schema ---
@@ -443,8 +658,14 @@ func runProcessList(sock, format string) {
 	headers := []string{"ID", "CAP", "STATUS", "PROGRESS", "STARTED", "ELAPSED"}
 	rows := make([][]string, 0, len(processes))
 	for _, p := range processes {
+		// Table output can abbreviate; plain/json must keep the full ID or it
+		// cannot be piped into `pepper process show`.
+		id := p.ID
+		if format == formatTable {
+			id = shortID(p.ID)
+		}
 		rows = append(rows, []string{
-			shortID(p.ID),
+			id,
 			p.Cap,
 			p.Status,
 			fmt.Sprintf("%d%%", p.PercentDone),
@@ -499,9 +720,13 @@ func runProcessShow(sock, id, format string) {
 	rows := make([][]string, 0, len(proc.Actions))
 	var total int64
 	for _, a := range proc.Actions {
+		worker := a.WorkerID
+		if format == formatTable {
+			worker = shortID(a.WorkerID)
+		}
 		rows = append(rows, []string{
 			a.Stage,
-			shortID(a.WorkerID),
+			worker,
 			a.Status,
 			humanDuration(time.Duration(a.DurationMs) * time.Millisecond),
 		})
@@ -572,19 +797,251 @@ func moduleVersion() string {
 
 // --- Connection helpers ---
 
-func mustConnect(sock string) net.Conn {
-	conn, err := net.DialTimeout("unix", sock, dialTimeout)
-	if err != nil {
-		fatalf("cannot connect to %q: %v (is the inspector enabled?)", sock, err)
+// discoveryError explains why an address could not be resolved and what to try
+// next. Step numbers match the resolution order in _dev/discovery.md.
+type discoveryError struct {
+	Step   int
+	Hint   string
+	Causes []error
+}
+
+func (e *discoveryError) Error() string {
+	msg := e.Hint
+	for _, c := range e.Causes {
+		if c != nil {
+			msg += ": " + c.Error()
+		}
 	}
-	return conn
+	return msg
+}
+
+// defaultSocket is the address used when neither --socket nor PEPPER_SOCKET is
+// set. `auto` resolves through the local registry first (P2).
+const defaultSocket = "auto"
+
+// resolveInspectorAddr turns whatever the operator typed into a dialable
+// address. Transport addresses pass through; discovery addresses are resolved
+// in the documented order.
+func resolveInspectorAddr(raw string) (insaddr.Address, error) {
+	addr, err := insaddr.Parse(raw)
+	if err != nil {
+		// Already a complete diagnostic — wrapping it again doubles the text.
+		return insaddr.Address{}, err
+	}
+	if !addr.IsDiscovery() {
+		return addr, nil
+	}
+
+	switch addr.Scheme {
+	case insaddr.SchemeAuto:
+		// Step 1: operator override always wins.
+		if env := os.Getenv("PEPPER_SOCKET"); env != "" {
+			envAddr, err := insaddr.Parse(env)
+			if err != nil {
+				return insaddr.Address{}, &discoveryError{
+					Step: 1, Hint: "PEPPER_SOCKET is not a valid address", Causes: []error{err}}
+			}
+			if envAddr.IsDiscovery() {
+				return insaddr.Address{}, &discoveryError{
+					Step: 1, Hint: "PEPPER_SOCKET must be a concrete address (unix:// or tcp://)"}
+			}
+			return envAddr, nil
+		}
+
+		// Step 2: the local instance registry.
+		recs, err := liveInstances()
+		if err != nil {
+			return insaddr.Address{}, &discoveryError{
+				Step: 2, Hint: "cannot read the local instance registry", Causes: []error{err}}
+		}
+		switch len(recs) {
+		case 1:
+			return parseInstanceAddr(recs[0], 2)
+		case 0:
+			// fall through to step 3
+		default:
+			return insaddr.Address{}, multipleInstancesError(recs, 2)
+		}
+
+		// Step 3: taps announced on the coordination backend.
+		if a, err := resolveFromMesh(""); err == nil {
+			return a, nil
+		}
+
+		// Step 4: give up with something actionable.
+		return insaddr.Address{}, &discoveryError{
+			Step: 4,
+			Hint: "no instances found. Is the inspector enabled? " +
+				"Try starting the host with pepper.WithInspector(\"auto\")"}
+
+	case insaddr.SchemeMesh:
+		return resolveFromMesh("")
+
+	case insaddr.SchemeRedis, insaddr.SchemeNATS:
+		return resolveFromMesh(addr.String())
+
+	case insaddr.SchemeName:
+		rec, err := inspect.LookupRecord(addr.Name)
+		if err != nil {
+			available := ""
+			if recs, lerr := liveInstances(); lerr == nil && len(recs) > 0 {
+				available = "\n  available: " + instanceNames(recs)
+			}
+			return insaddr.Address{}, &discoveryError{
+				Step: 0,
+				Hint: fmt.Sprintf("no instance named %q%s", addr.Name, available)}
+		}
+		return parseInstanceAddr(rec, 0)
+	}
+
+	return insaddr.Address{}, &discoveryError{
+		Step: 0, Hint: fmt.Sprintf("unsupported inspector address %q", raw)}
+}
+
+// resolveFromMesh enumerates taps announced in a coordination backend. An empty
+// dsn means "work it out": PEPPER_MESH, then the coord stamp in a local record.
+func resolveFromMesh(dsn string) (insaddr.Address, error) {
+	if dsn == "" {
+		dsn = strings.TrimSpace(os.Getenv("PEPPER_MESH"))
+	}
+	if dsn == "" {
+		if recs, err := liveInstances(); err == nil {
+			for _, rec := range recs {
+				if rec.Coord != "" {
+					dsn = rec.Coord
+					break
+				}
+			}
+		}
+	}
+	if dsn == "" {
+		return insaddr.Address{}, &discoveryError{
+			Step: 3,
+			Hint: "no coordination backend configured — set PEPPER_MESH, or use " +
+				"--socket unix:///path or tcp://host:port"}
+	}
+
+	store, err := openCoordStore(dsn)
+	if err != nil {
+		return insaddr.Address{}, &discoveryError{
+			Step: 3, Hint: "cannot reach coordination backend " + dsn, Causes: []error{err}}
+	}
+	defer func() { _ = store.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	recs, err := inspect.ReadAnnouncements(ctx, store)
+	if err != nil {
+		return insaddr.Address{}, &discoveryError{
+			Step: 3, Hint: "cannot read tap announcements from " + dsn, Causes: []error{err}}
+	}
+
+	switch len(recs) {
+	case 0:
+		return insaddr.Address{}, &discoveryError{Step: 3, Hint: "no taps announced in " + dsn}
+	case 1:
+		return parseInstanceAddr(recs[0], 3)
+	default:
+		return insaddr.Address{}, multipleInstancesError(recs, 3)
+	}
+}
+
+// openCoordStore builds a read-only client for the coordination backend the
+// operator named — the same DSN they already use for pepper.WithTransportURL,
+// query parameters included (?timeout=5s, redis ?db=2, …).
+func openCoordStore(dsn string) (coord.Store, error) {
+	return coord.NewFromDSN(dsn)
+}
+
+// liveInstances lists the local registry. Dead pids are swept by ListRecords.
+func liveInstances() ([]inspect.Record, error) {
+	return inspect.ListRecords()
+}
+
+func parseInstanceAddr(rec inspect.Record, step int) (insaddr.Address, error) {
+	if !rec.Fresh(time.Now()) {
+		return insaddr.Address{}, &discoveryError{
+			Step: step,
+			Hint: fmt.Sprintf("instance %q heartbeat is stale (pid %d) — the process "+
+				"may have crashed; records are swept once the pid is gone", rec.Name, rec.PID)}
+	}
+	addr, err := insaddr.Parse(rec.Addr)
+	if err != nil {
+		return insaddr.Address{}, &discoveryError{
+			Step:   step,
+			Hint:   fmt.Sprintf("instance %q has an unusable address %q", rec.Name, rec.Addr),
+			Causes: []error{err}}
+	}
+	return addr, nil
+}
+
+func multipleInstancesError(recs []inspect.Record, step int) error {
+	var b strings.Builder
+	b.WriteString("multiple pepper instances found:\n")
+	for _, rec := range recs {
+		stale := ""
+		if !rec.Fresh(time.Now()) {
+			stale = " (stale)"
+		}
+		fmt.Fprintf(&b, "    %-20s pid %-7d since %s, addr %s%s\n",
+			rec.Name, rec.PID, rec.StartedAt.Local().Format("15:04:05"), rec.Addr, stale)
+	}
+	b.WriteString("pick one: pepper <command> --socket name@<name>, or pass the address above")
+	return &discoveryError{Step: step, Hint: b.String()}
+}
+
+func instanceNames(recs []inspect.Record) string {
+	names := make([]string, 0, len(recs))
+	for _, rec := range recs {
+		names = append(names, rec.Name)
+	}
+	return strings.Join(names, ", ")
+}
+
+func mustConnect(raw string) *tapConn {
+	addr, err := resolveInspectorAddr(raw)
+	if err != nil {
+		fatalf("%v", err)
+	}
+
+	// ?timeout=30s in the address overrides the default dial timeout.
+	timeout := dialTimeout
+	if d, ok := addr.Timeout(); ok {
+		timeout = d
+	}
+
+	conn, err := insaddr.DialAddress(addr, timeout)
+	if err != nil {
+		if addr.Scheme == insaddr.SchemeUnix {
+			fatalf("no inspector at %s (%v). Is the host running with "+
+				"pepper.WithInspector(%q)?", addr.String(), err, addr.String())
+		}
+		fatalf("cannot connect to %s: %v", addr.String(), err)
+	}
+	return &tapConn{Conn: conn, timeout: timeout}
+}
+
+// tapConn carries the deadline its address asked for, so ?timeout= applies to the
+// query as well as the dial.
+type tapConn struct {
+	net.Conn
+	timeout time.Duration
+}
+
+// deadline is the read/write deadline for a single query.
+func (c *tapConn) deadline() time.Duration {
+	if c.timeout > queryTimeout {
+		return c.timeout
+	}
+	return queryTimeout
 }
 
 // --- Query protocol ---
 
 // The inspector answers one JSON line per connection and then closes it.
 const (
-	dialTimeout    = 3 * time.Second
+	dialTimeout    = 5 * time.Second
 	queryTimeout   = 15 * time.Second
 	maxResponseLen = 8 << 20 // 8 MiB — bounded so a runaway reply cannot OOM the CLI
 )
@@ -605,13 +1062,13 @@ type queryResponse struct {
 // Decoding straight into the caller's type avoids the previous
 // resp.Data.([]pluginInfo) assertion, which panicked: encoding/json decodes into
 // []any, never into a concrete slice type.
-func sendQuery(conn net.Conn, req queryRequest, out any) error {
+func sendQuery(conn *tapConn, req queryRequest, out any) error {
 	req.Query = true
 	payload, err := json.Marshal(req)
 	if err != nil {
 		return fmt.Errorf("encode query: %w", err)
 	}
-	if err := conn.SetDeadline(time.Now().Add(queryTimeout)); err != nil {
+	if err := conn.SetDeadline(time.Now().Add(conn.deadline())); err != nil {
 		return fmt.Errorf("set deadline: %w", err)
 	}
 	if _, err := conn.Write(append(payload, '\n')); err != nil {
@@ -682,7 +1139,14 @@ type statusInfo struct {
 
 type metricEntry struct {
 	Name  string            `json:"name"`
+	Kind  string            `json:"kind,omitempty"`
 	Value float64           `json:"value"`
+	Count int64             `json:"count,omitempty"`
+	Min   float64           `json:"min,omitempty"`
+	Max   float64           `json:"max,omitempty"`
+	P50   float64           `json:"p50,omitempty"`
+	P95   float64           `json:"p95,omitempty"`
+	P99   float64           `json:"p99,omitempty"`
 	Tags  map[string]string `json:"tags,omitempty"`
 }
 
@@ -775,13 +1239,21 @@ func prettyJSON(w io.Writer, v any) {
 	enc.Encode(v)
 }
 
+// formatTags renders tags in sorted order so a metric's tags do not shuffle
+// between rows.
 func formatTags(tags map[string]string) string {
 	if len(tags) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(tags))
-	for k, v := range tags {
-		parts = append(parts, fmt.Sprintf("%s=%s", k, v))
+	keys := make([]string, 0, len(tags))
+	for k := range tags {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%s=%s", k, tags[k]))
 	}
 	return strings.Join(parts, ",")
 }

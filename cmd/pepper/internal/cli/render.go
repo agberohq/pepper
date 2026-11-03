@@ -45,8 +45,14 @@ func renderTable(w io.Writer, headers []string, rows [][]string, rightAlign ...i
 	}
 
 	opts := []tablewriter.Option{
-		tablewriter.WithHeader(headers),
+		// Format options must precede WithHeader: WithHeader runs the header
+		// through the formatter immediately, so setting these afterwards is too
+		// late. Auto-format title-cases using UAX#29 segmentation, which splits
+		// letter→digit runs and turns "P95" into "P 95".
+		tablewriter.WithHeaderAutoFormat(tw.Off),
+		tablewriter.WithHeaderAutoWrap(tw.WrapNone),
 		tablewriter.WithRowAutoWrap(tw.WrapNone),
+		tablewriter.WithHeader(headers),
 	}
 	if len(rightAlign) > 0 {
 		per := make([]tw.Align, len(headers))

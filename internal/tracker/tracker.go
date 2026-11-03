@@ -16,6 +16,7 @@ package tracker
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -225,6 +226,22 @@ func (t *Tracker) Check(processID string) (Process, bool) {
 	snap := p.Process // copy
 	p.mu.Unlock()
 	return snap, true
+}
+
+// List returns a snapshot of every tracked process, newest first.
+// Used by the inspector so `pepper process list` has something to show.
+func (t *Tracker) List() []Process {
+	var out []Process
+	t.m.Range(func(_ string, p *process) bool {
+		p.mu.Lock()
+		snap := p.Process
+		snap.Actions = append([]Action(nil), p.Actions...)
+		p.mu.Unlock()
+		out = append(out, snap)
+		return true
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].StartedAt.After(out[j].StartedAt) })
+	return out
 }
 
 // Watch returns a channel that receives one Action for every stage event

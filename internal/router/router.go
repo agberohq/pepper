@@ -66,7 +66,7 @@ type Router struct {
 	codec            codec.Codec
 	logger           *ll.Logger
 	distributed      bool // when true, dispatch skips local worker lookup
-	onDispatch       func(env envelope.Envelope, workerID string)
+	onDispatch       func(env envelope.Envelope)
 	// capReadyCh is closed-and-replaced whenever a new cap becomes ready,
 	// allowing WaitCapReady to block without polling.
 	capReadyMu sync.Mutex
@@ -112,6 +112,11 @@ type Config struct {
 	RatePerCap float64
 	// BurstPerCap is the max burst size per capability.
 	BurstPerCap int
+
+	// OnDispatch, when set, is called after a request is handed to the bus. It
+	// runs on the dispatch path, so it must not block: use it for observation
+	// (metrics, the inspector tap), never for work.
+	OnDispatch func(env envelope.Envelope)
 }
 
 func DefaultConfig() Config {
@@ -155,6 +160,7 @@ func New(b bus.Bus, p *pending.Map, reaper *jack.Reaper, cfg Config, logger *ll.
 		authEnabled:             len(cfg.AuthKeys) > 0,
 		authKeys:                authKeys,
 		authChallenges:          make(map[string][]byte),
+		onDispatch:              cfg.OnDispatch,
 		authenticated:           make(map[string]bool),
 		rateLimitEnabled:        cfg.RateLimitEnabled,
 		ratePerCap:              cfg.RatePerCap,
@@ -470,7 +476,7 @@ func (r *Router) Dispatch(ctx context.Context, env envelope.Envelope) error {
 	r.trackInFlight(env)
 
 	if r.onDispatch != nil {
-		r.onDispatch(env, env.WorkerID)
+		r.onDispatch(env)
 	}
 	return nil
 }

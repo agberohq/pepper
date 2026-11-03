@@ -3,8 +3,8 @@
 // The inspector mirrors every decoded message to a read-only socket
 // without affecting the running process. It supports two modes:
 //
-//  1. Streaming mode — attach with `pepper inspect` to tail live events
-//  2. Query mode — send JSON queries to get plugins, status, metrics, etc.
+// Streaming mode — attach with `pepper inspect` to tail live events
+// Query mode — send JSON queries to get plugins, status, metrics, etc.
 //
 // Query protocol:
 //

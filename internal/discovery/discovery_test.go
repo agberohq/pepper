@@ -3,6 +3,7 @@ package discovery
 import (
 	"encoding/json"
 	"errors"
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -98,7 +99,7 @@ func TestParsePluginInfoDefaults(t *testing.T) {
 	if got, want := info.Capabilities[0].Name, "audio.convert"; got != want {
 		t.Errorf("derived name = %q, want %q", got, want)
 	}
-	if got, want := info.Version, DefaultScriptVersion; got != want {
+	if got, want := info.Version, config.DefaultScriptVersion; got != want {
 		t.Errorf("default version = %q, want %q", got, want)
 	}
 
@@ -356,8 +357,8 @@ func TestWalkerMaxDepth(t *testing.T) {
 	}
 }
 
-// spec54Body is the describe response from docs/SPEC.md §5.4 byte-for-byte
-// (timeout as a duration string, snake_case keys). The decoder must accept it.
+// spec54Body is a describe response exactly as the spec spells it: timeout as a
+// duration string, snake_case keys.
 const spec54Body = `{
   "protocol": 1,
   "name": "search.wiki-plugin",
@@ -490,17 +491,21 @@ func TestCompileInvocationWorkDirResolved(t *testing.T) {
 		t.Fatalf("CompileToSpecs: %v", err)
 	}
 	wd := specs[0].Invocation.WorkDir
-	if !filepath.IsAbs(wd) {
-		t.Errorf("work_dir = %q, want absolute", wd)
-	}
 	// The executable is /opt/plugins/assets/bundle, so its directory is
-	// /opt/plugins/assets; "assets" resolves inside it (SPEC §5.5).
+	// /opt/plugins/assets; "assets" resolves inside it (SPEC §5.5). "Driveless
+	// absolute" differs per platform, so assert the exact join, which is the
+	// contract: WorkDir is expressed against the executable's directory.
 	if want := filepath.Join("/opt/plugins/assets", "assets"); wd != want {
 		t.Errorf("work_dir = %q, want %q", wd, want)
 	}
 }
 
 func TestWalkerNestedErrorsPropagate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// chmod 000 does not deny ReadDir on Windows; the unreadable-directory
+		// semantics this pins are POSIX ones.
+		t.Skip("posix permissions")
+	}
 	// An unreadable nested directory must be reported on the root walker;
 	// walker copies must not fork the Errors slice into a dead branch.
 	root := t.TempDir()

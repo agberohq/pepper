@@ -1,6 +1,7 @@
 package insaddr
 
 import (
+	"runtime"
 	"testing"
 	"time"
 )
@@ -103,6 +104,47 @@ func TestParseErrors(t *testing.T) {
 	} {
 		if _, err := Parse(raw); err == nil {
 			t.Errorf("Parse(%q) = nil error, want a diagnostic", raw)
+		}
+	}
+}
+
+// TestWindowsPathParsing pins the Windows spellings a runner or operator can
+// type: a drive-literal bare path, and a drive path inside unix:// or path://
+// (where url.Parse otherwise reads the drive stem as a port). Expectations are
+// per-GOOS because the drive form itself only means something on Windows.
+func TestWindowsPathParsing(t *testing.T) {
+	want := func(posix, win string) string {
+		if runtime.GOOS == "windows" {
+			return win
+		}
+		return posix
+	}
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		{`C:\temp\tap.sock`, want("", `C:\temp\tap.sock`)},
+		{`unix://C:\temp\tap.sock`, want("/C:/temp/tap.sock", `C:/temp/tap.sock`)},
+		// path://C:\... parses everywhere: the separator retry is a parsing
+		// behavior, not a platform gate, and the drive spelling survives the
+		// host+path fold without the relative ./ prefix.
+		{`path://C:\temp\tap.sock`, `C:/temp/tap.sock`},
+	}
+	for _, c := range cases {
+		a, err := Parse(c.raw)
+		if err != nil {
+			if c.want == "" {
+				continue
+			}
+			t.Errorf("Parse(%q): %v", c.raw, err)
+			continue
+		}
+		if c.want == "" {
+			t.Errorf("Parse(%q) = nil error, want a diagnostic on POSIX", c.raw)
+			continue
+		}
+		if a.Path != c.want {
+			t.Errorf("Parse(%q).Path = %q, want %q", c.raw, a.Path, c.want)
 		}
 	}
 }

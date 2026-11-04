@@ -508,12 +508,12 @@ func (a *attachCap) buildExecutableSpecs(path string) ([]*registry.Spec, error) 
 }
 
 func (a *attachCap) buildMCPSpecs() ([]*registry.Spec, error) {
-	// MCP auto-registration (tools/list → one capability per tool, docs/SPEC.md §6)
+	// MCP auto-registration (tools/list → one capability per tool)
 	// is specified but not implemented yet. Refuse loudly instead of registering a
 	// single nameless wildcard capability that looks like success and then fails on
 	// every call.
 	return nil, fmt.Errorf(
-		"pepper.Attach: MCP auto-registration is not implemented yet (docs/SPEC.md §6); "+
+		"pepper.Attach: MCP auto-registration is not implemented yet; "+
 			"use pepper.MCP(name, %q) or pp.AdaptMCP(%q) to register the server as a single "+
 			"wildcard capability", a.opts.mcpServer, a.opts.mcpServer)
 }
@@ -639,7 +639,7 @@ type dirCap struct {
 // are ignored.
 //
 // Deprecated: use Attach, which reads headers and is the single discovery
-// constructor (docs/SPEC.md §3).
+// constructor.
 func Dir(dir string) *dirCap {
 	return &dirCap{dir: dir}
 }

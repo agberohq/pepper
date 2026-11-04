@@ -14,10 +14,10 @@ package router
 
 import (
 	"context"
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 
 	"github.com/agberohq/pepper/internal/bus"
-	"github.com/agberohq/pepper/internal/envelope"
 )
 
 // TestDispatchAnyRoutesToWorkerDirectTopic verifies that DispatchAny with cap
@@ -28,7 +28,7 @@ func TestDispatchAnyRoutesToWorkerDirectTopic(t *testing.T) {
 	r.RegisterWorker(helloMsg("w-1", []string{"default"}, []string{"song.analyze"}))
 	r.MarkCapReady("w-1", "song.analyze")
 
-	env := makeEnv("song.analyze", "default", envelope.DispatchAny)
+	env := makeEnv("song.analyze", "default", config.DispatchAny)
 	if err := r.Dispatch(context.Background(), env); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -52,7 +52,7 @@ func TestDispatchAnyGroupFallbackWhenNoAffinity(t *testing.T) {
 	// Register worker in group but do NOT call MarkCapReady — no cap affinity.
 	r.RegisterWorker(helloMsg("w-1", []string{"default"}, nil))
 
-	env := makeEnv("any.cap", "default", envelope.DispatchAny)
+	env := makeEnv("any.cap", "default", config.DispatchAny)
 	if err := r.Dispatch(context.Background(), env); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}
@@ -77,7 +77,7 @@ func TestDispatchAnyDoesNotRouteToWrongWorker(t *testing.T) {
 	r.MarkCapReady("adapter-worker", "song.analyze")
 
 	// Dispatch song.analyze — must go to adapter-worker, not python-worker.
-	env := makeEnv("song.analyze", "default", envelope.DispatchAny)
+	env := makeEnv("song.analyze", "default", config.DispatchAny)
 	if err := r.Dispatch(context.Background(), env); err != nil {
 		t.Fatalf("Dispatch: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -320,7 +321,7 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 		return nil
 	})
 	_ = p.shutdown.RegisterWithContext(shutdownWorkersBye, func(_ context.Context) error {
-		bye, _ := p.codec.Marshal(envelope.WorkerBye{ProtoVer: envelope.ProtoVer, MsgType: envelope.MsgWorkerBye})
+		bye, _ := p.codec.Marshal(envelope.WorkerBye{ProtoVer: config.ProtoVer, MsgType: config.MsgWorkerBye})
 		if err := rt.bus.Publish(bus.TopicBroadcast, bye); err != nil {
 			p.logger.Fields("error", err).Warn("shutdown: worker bye broadcast failed")
 		}
@@ -437,7 +438,7 @@ func (p *Pepper) routeResponse(data []byte) {
 	// Persist session mutations written by Python pepper.session().set().
 	// Workers attach _session_updates to env.Meta(); we merge them into the
 	// store here so state survives across requests.
-	sessionID, _ := raw[envelope.KeySessionID].(string)
+	sessionID, _ := raw[config.KeySessionID].(string)
 	if sessionID != "" {
 		if meta := env.Meta(); meta != nil {
 			if updates := extractMap(meta["_session_updates"]); len(updates) > 0 {
@@ -466,12 +467,12 @@ func (p *Pepper) routeResponse(data []byte) {
 	// res, and cb_req reuses the outer corrID (pepper.call() sends it).
 	var latency time.Duration
 	switch msgType {
-	case envelope.MsgRes, envelope.MsgErr:
+	case config.MsgRes, config.MsgErr:
 		latency = p.responseLatency(corrID)
 	}
 
 	switch msgType {
-	case envelope.MsgRes:
+	case config.MsgRes:
 		p.tapResponse(env, len(env.Payload()), latency, "")
 		p.rt.router.ResolveInflight(corrID, env.OriginID(), env.WorkerID())
 		// Feed the circuit breaker: a worker that keeps failing is taken out of
@@ -479,20 +480,20 @@ func (p *Pepper) routeResponse(data []byte) {
 		p.rt.router.RecordSuccess(env.WorkerID())
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.Resolve(corrID, pending.Response{Payload: env.Payload(), WorkerID: env.WorkerID(), Cap: env.Cap(), CapVer: env.CapVer(), Hop: env.Hop(), Meta: env.Meta()})
-	case envelope.MsgErr:
+	case config.MsgErr:
 		p.tapResponse(env, len(data), latency, env.Code())
 		p.rt.router.ResolveInflight(corrID, env.OriginID(), env.WorkerID())
 		p.rt.router.RecordFailure(env.WorkerID())
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.Fail(corrID, &WorkerError{Code: env.Code(), Message: env.Message()})
-	case envelope.MsgResChunk:
+	case config.MsgResChunk:
 		// First-chunk latency: keep the dispatch entry for the final res.
 		p.tapResponse(env, len(env.Payload()), latency, "")
 		p.pending.Chunk(corrID, pending.Response{Payload: env.Payload(), WorkerID: env.WorkerID()})
-	case envelope.MsgResEnd:
+	case config.MsgResEnd:
 		p.rt.reqReaper.Remove(corrID)
 		p.pending.EndStream(corrID)
-	case envelope.MsgAuthResponse:
+	case config.MsgAuthResponse:
 		// Worker responded to an auth challenge
 		var resp envelope.AuthResponse
 		if err := p.codec.Unmarshal(data, &resp); err != nil {
@@ -502,13 +503,13 @@ func (p *Pepper) routeResponse(data []byte) {
 		if err := p.rt.router.HandleAuthResponse(resp); err != nil {
 			p.logger.Fields("worker_id", resp.WorkerID, "error", err).Error("auth response: verification failed")
 		}
-	case envelope.MsgCbReq:
+	case config.MsgCbReq:
 		// A Python worker called pepper.call(). Execute the nested capability
 		// and send a cb_res back to the originating worker on its res topic.
 		go func() {
 			cbStart := time.Now()
-			cbID, _ := raw[envelope.KeyCbID].(string)
-			capName, _ := raw[envelope.KeyCap].(string)
+			cbID, _ := raw[config.KeyCbID].(string)
+			capName, _ := raw[config.KeyCap].(string)
 
 			if p.cfg.Metrics != nil {
 				p.cfg.Metrics.Counter(metrics.MetricCallbacksTotal, 1, map[string]string{"cap": capName})
@@ -532,8 +533,8 @@ func (p *Pepper) routeResponse(data []byte) {
 			}
 
 			cbRes := envelope.CbRes{
-				ProtoVer: envelope.ProtoVer,
-				MsgType:  envelope.MsgCbRes,
+				ProtoVer: config.ProtoVer,
+				MsgType:  config.MsgCbRes,
 				OriginID: env.OriginID(),
 				CbID:     cbID,
 			}
@@ -571,12 +572,12 @@ func (p *Pepper) handleControl(data []byte) {
 	}
 	env := envelope.Data(raw)
 	switch envelope.Type(env.MsgType()) {
-	case envelope.MsgWorkerHello:
+	case config.MsgWorkerHello:
 		wid := env.WorkerID()
 		if wid == "" {
 			return
 		}
-		if cn, _ := env[envelope.KeyCodec].(string); cn != "" && cn != string(p.cfg.Codec) {
+		if cn, _ := env[config.KeyCodec].(string); cn != "" && cn != string(p.cfg.Codec) {
 			p.cfg.logger.Fields("worker", wid, "codec", cn).Error("CODEC_MISMATCH")
 			return
 		}
@@ -604,22 +605,22 @@ func (p *Pepper) handleControl(data []byte) {
 
 		p.rt.workerStates.Store(wid, &workerEntry{id: wid, groups: env.Groups()})
 		p.registerWorkerPatient(wid)
-		p.logger.Fields("worker", wid, "groups", env.Groups(), "runtime", env[envelope.KeyRuntime]).Info("worker connected")
+		p.logger.Fields("worker", wid, "groups", env.Groups(), "runtime", env[config.KeyRuntime]).Info("worker connected")
 
 		if p.cfg.Metrics != nil {
 			p.cfg.Metrics.Gauge(metrics.MetricWorkersCount, 1, map[string]string{"worker": wid})
 		}
 
 		// Send cap_load for the capabilities this worker's runtime owns.
-		runtimeType, _ := raw[envelope.KeyRuntime].(string)
+		runtimeType, _ := raw[config.KeyRuntime].(string)
 		p.sendCapLoads(wid, env, runtimeType)
 
-	case envelope.MsgCapReady:
+	case config.MsgCapReady:
 		// ALWAYS unblock pp.Start() even if the capability failed to load
 		p.signalFirstWorkerReady()
 		p.rt.readyWorkers.Add(1)
 
-		if errStr, _ := env[envelope.KeyError].(string); errStr == "" {
+		if errStr, _ := env[config.KeyError].(string); errStr == "" {
 			p.rt.router.MarkCapReady(env.WorkerID(), env.Cap())
 			if v, ok := p.rt.workerStates.Load(env.WorkerID()); ok {
 				e := v.(*workerEntry)
@@ -631,10 +632,10 @@ func (p *Pepper) handleControl(data []byte) {
 			p.logger.Fields("worker", env.WorkerID(), "cap", env.Cap(), "error", errStr).Error("capability failed to load")
 		}
 
-	case envelope.MsgHbPing:
+	case config.MsgHbPing:
 		wid := env.WorkerID()
-		rtStr, _ := raw[envelope.KeyRuntime].(string)
-		hbCaps := decodeStringSlice(raw[envelope.KeyCaps])
+		rtStr, _ := raw[config.KeyRuntime].(string)
+		hbCaps := decodeStringSlice(raw[config.KeyCaps])
 		p.rt.router.UpdateHeartbeat(envelope.HbPing{
 			WorkerID:       wid,
 			Runtime:        rtStr,
@@ -686,9 +687,9 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 			if err == nil {
 				// Worker-side stage — send to bus.
 				env.CorrID = ulid.Make().String()
-				env.MsgType = envelope.MsgReq
+				env.MsgType = config.MsgReq
 				if env.Dispatch == "" {
-					env.Dispatch = envelope.DispatchAny
+					env.Dispatch = config.DispatchAny
 				}
 				// If this is the final stage, ForwardTo is empty — the worker
 				// would reply to pepper.res.* which dispatchPipeline doesn't
@@ -801,7 +802,7 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 
 			// Pipelines answer on the pipe topic, not the response topic, so this is
 			// where their replies reach the tap.
-			if envelope.Type(r.MsgType()) == envelope.MsgErr {
+			if envelope.Type(r.MsgType()) == config.MsgErr {
 				p.tapResponse(r, len(msg.Data), time.Since(stageStart), r.Code())
 			} else {
 				p.tapResponse(r, len(r.Payload()), time.Since(stageStart), "")
@@ -813,7 +814,7 @@ func (p *Pepper) dispatchPipeline(ctx context.Context, spec *registry.Spec, name
 					map[string]string{"pipeline": name, "cap": r.Cap(), "stage": strconv.Itoa(nextStageIdx - 1)})
 			}
 
-			if envelope.Type(r.MsgType()) == envelope.MsgErr {
+			if envelope.Type(r.MsgType()) == config.MsgErr {
 				if p.cfg.Metrics != nil {
 					p.cfg.Metrics.Counter(metrics.MetricPipelineErrors, 1,
 						map[string]string{"pipeline": name, "cap": r.Cap(), "code": r.Code()})
@@ -935,7 +936,7 @@ func (p *Pepper) startRespawnLooper(workerID string, wc WorkerConfig, allSpecs [
 func (p *Pepper) checkRecycle(workerID string, wc WorkerConfig, served uint64, uptimeMs int64) {
 	if (wc.MaxRequests > 0 && served >= wc.MaxRequests) || (wc.MaxUptime > 0 && time.Duration(uptimeMs)*time.Millisecond >= wc.MaxUptime) {
 		// Targeted, not broadcast: recycling one worker must not stop its peers.
-		bye, _ := p.codec.Marshal(envelope.WorkerBye{ProtoVer: envelope.ProtoVer, MsgType: envelope.MsgWorkerBye, WorkerID: workerID})
+		bye, _ := p.codec.Marshal(envelope.WorkerBye{ProtoVer: config.ProtoVer, MsgType: config.MsgWorkerBye, WorkerID: workerID})
 		if err := p.rt.bus.Publish(bus.TopicControl(workerID), bye); err != nil {
 			p.logger.Fields("worker_id", workerID, "error", err).Warn("recycle: worker bye publish failed")
 		}
@@ -1178,7 +1179,7 @@ func (p *Pepper) openRawStream(ctx context.Context, cap string, in core.In, opts
 	streamID := ulid.Make().String()
 	corrID := ulid.Make().String()
 	env := p.buildEnvelope(corrID, corrID, cap, in, o)
-	env.MsgType = envelope.MsgStreamOpen
+	env.MsgType = config.MsgStreamOpen
 	env.StreamID = streamID
 
 	payload, err := p.codec.Marshal(in)

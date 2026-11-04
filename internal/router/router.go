@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -196,8 +197,8 @@ func (r *Router) RegisterWorker(hello envelope.Hello) {
 		r.authChallenges[hello.WorkerID] = challenge
 		r.authenticated[hello.WorkerID] = false
 		msg := envelope.AuthChallenge{
-			ProtoVer:  envelope.ProtoVer,
-			MsgType:   envelope.MsgAuthChallenge,
+			ProtoVer:  config.ProtoVer,
+			MsgType:   config.MsgAuthChallenge,
 			WorkerID:  hello.WorkerID,
 			Challenge: challenge,
 		}
@@ -407,7 +408,7 @@ func (r *Router) Dispatch(ctx context.Context, env envelope.Envelope) error {
 		env.Group = wire.GroupDefault
 	}
 
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	if env.ReplyTo == "" {
 		env.ReplyTo = bus.TopicRes(env.OriginID)
 	}
@@ -425,7 +426,7 @@ func (r *Router) Dispatch(ctx context.Context, env envelope.Envelope) error {
 		// local liveness check and push directly to the worker's personal queue.
 	}
 
-	if env.Dispatch == envelope.DispatchAny && env.WorkerID == "" {
+	if env.Dispatch == config.DispatchAny && env.WorkerID == "" {
 		if r.distributed {
 			// In distributed mode, workers can live on remote nodes, so the
 			// local workerStates map is not the source of truth. BUT we must
@@ -455,7 +456,7 @@ func (r *Router) Dispatch(ctx context.Context, env envelope.Envelope) error {
 
 	var busErr error
 	switch env.Dispatch {
-	case envelope.DispatchAny:
+	case config.DispatchAny:
 		if env.WorkerID != "" {
 			// Route directly to the pinned worker's own push topic so it
 			// doesn't compete with other workers on the shared group queue.
@@ -482,7 +483,7 @@ func (r *Router) Dispatch(ctx context.Context, env envelope.Envelope) error {
 }
 
 func (r *Router) BroadcastCancel(originID string) {
-	msg := envelope.CancelMsg{ProtoVer: 1, MsgType: envelope.MsgCancel, OriginID: originID}
+	msg := envelope.CancelMsg{ProtoVer: 1, MsgType: config.MsgCancel, OriginID: originID}
 	data, err := r.codec.Marshal(msg)
 	if err != nil {
 		r.logger.Fields("origin_id", originID, "error", err).Error("cancel: marshal failed")

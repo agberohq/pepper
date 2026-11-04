@@ -20,6 +20,7 @@ package goruntime
 import (
 	"context"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -189,20 +190,20 @@ func (r *GoWorkerRuntime) handleMessage(ctx context.Context, msg bus.Message) {
 
 	// Check deadline
 	if env.DeadlineMs > 0 && time.Now().UnixMilli() > env.DeadlineMs {
-		r.sendError(env, envelope.ErrDeadlineExceeded, "deadline exceeded before execution")
+		r.sendError(env, config.ErrDeadlineExceeded, "deadline exceeded before execution")
 		return
 	}
 
 	// Check hop limit
 	if env.Hop >= env.MaxHops {
-		r.sendError(env, envelope.ErrHopLimit, fmt.Sprintf("hop %d >= max_hops %d", env.Hop, env.MaxHops))
+		r.sendError(env, config.ErrHopLimit, fmt.Sprintf("hop %d >= max_hops %d", env.Hop, env.MaxHops))
 		return
 	}
 
 	// Decode payload
 	var in map[string]any
 	if err := r.codec.Unmarshal(env.Payload, &in); err != nil {
-		r.sendError(env, envelope.ErrPayloadInvalid, fmt.Sprintf("decode payload: %v", err))
+		r.sendError(env, config.ErrPayloadInvalid, fmt.Sprintf("decode payload: %v", err))
 		return
 	}
 	if in == nil {
@@ -213,7 +214,7 @@ func (r *GoWorkerRuntime) handleMessage(ctx context.Context, msg bus.Message) {
 	// local shm paths directly — same guarantee as the adapter layer.
 	resolved, err := adapter.ResolveInputs(in)
 	if err != nil {
-		r.sendError(env, envelope.ErrPayloadInvalid, fmt.Sprintf("resolve blob inputs: %v", err))
+		r.sendError(env, config.ErrPayloadInvalid, fmt.Sprintf("resolve blob inputs: %v", err))
 		return
 	}
 	in = resolved
@@ -233,9 +234,9 @@ func (r *GoWorkerRuntime) handleMessage(ctx context.Context, msg bus.Message) {
 	// Execute
 	out, err := r.executeRun(reqCtx, env.Cap, in)
 	if err != nil {
-		code := envelope.ErrExecError
+		code := config.ErrExecError
 		if reqCtx.Err() != nil {
-			code = envelope.ErrCancelled
+			code = config.ErrCancelled
 		}
 		r.sendError(env, code, err.Error())
 		return
@@ -276,13 +277,13 @@ func (r *GoWorkerRuntime) executeRun(ctx context.Context, capName string, in map
 func (r *GoWorkerRuntime) sendResult(env envelope.Envelope, out map[string]any) {
 	payload, err := r.codec.Marshal(out)
 	if err != nil {
-		r.sendError(env, envelope.ErrExecError, fmt.Sprintf("encode result: %v", err))
+		r.sendError(env, config.ErrExecError, fmt.Sprintf("encode result: %v", err))
 		return
 	}
 
 	if env.ForwardTo != "" {
 		fwd := map[string]any{
-			"proto_ver":  envelope.ProtoVer,
+			"proto_ver":  config.ProtoVer,
 			"msg_type":   "pipe",
 			"corr_id":    env.CorrID,
 			"origin_id":  env.OriginID,
@@ -300,8 +301,8 @@ func (r *GoWorkerRuntime) sendResult(env envelope.Envelope, out map[string]any) 
 	}
 
 	resp := map[string]any{
-		"proto_ver": envelope.ProtoVer,
-		"msg_type":  string(envelope.MsgRes),
+		"proto_ver": config.ProtoVer,
+		"msg_type":  string(config.MsgRes),
 		"corr_id":   env.CorrID,
 		"origin_id": env.OriginID,
 		"worker_id": r.id,
@@ -317,8 +318,8 @@ func (r *GoWorkerRuntime) sendResult(env envelope.Envelope, out map[string]any) 
 
 func (r *GoWorkerRuntime) sendError(env envelope.Envelope, code envelope.Code, msg string) {
 	errEnv := map[string]any{
-		"proto_ver": envelope.ProtoVer,
-		"msg_type":  string(envelope.MsgErr),
+		"proto_ver": config.ProtoVer,
+		"msg_type":  string(config.MsgErr),
 		"corr_id":   env.CorrID,
 		"origin_id": env.OriginID,
 		"worker_id": r.id,

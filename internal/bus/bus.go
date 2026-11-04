@@ -18,6 +18,7 @@ package bus
 import (
 	"context"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"strings"
 
 	"github.com/agberohq/pepper/internal/envelope"
@@ -133,7 +134,7 @@ func itoa(n int) string { return fmt.Sprintf("%d", n) }
 // router.Router.Dispatch which handles affinity, retries, and deadlines.
 func Dispatch(ctx context.Context, b Bus, env envelope.Envelope, data []byte) error {
 	switch env.Dispatch {
-	case envelope.DispatchAny:
+	case config.DispatchAny:
 		return b.PushOne(ctx, TopicPush(env.Group), data)
 	default:
 		return b.Publish(TopicPub(env.Group), data)

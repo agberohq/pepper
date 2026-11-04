@@ -8,6 +8,7 @@ package discovery
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -26,7 +27,7 @@ const (
 // PluginInfo is the self-description returned by a discovered plugin.
 // All three discovery paths produce this type before compilation to registry.Spec.
 //
-// The json tags are the describe-protocol wire form (docs/SPEC.md §5.4). Fields
+// The json tags are the describe-protocol wire form. Fields
 // marked json:"-" are filled by Pepper after decoding. Every wire field needs an
 // explicit tag: snake_case keys do not match Go field names by fallback.
 type PluginInfo struct {
@@ -195,7 +196,7 @@ type Invocation struct {
 	Env []string `json:"env"`
 
 	// URL is the HTTP endpoint (for KindMCP). Reserved for the MCP phase —
-	// the current build never calls tools/list (docs/SPEC.md §6.8).
+	// the current build never calls tools/list.
 	URL string `json:"-"`
 
 	// Method is the HTTP method (for KindMCP).
@@ -231,7 +232,7 @@ func ValidateName(name string) error {
 	if name == "" {
 		return fmt.Errorf("pepper/discovery: capability name must not be empty")
 	}
-	if name == "pepper:inline" {
+	if name == config.ReservedInlineName {
 		return fmt.Errorf("pepper/discovery: capability name %q is reserved", name)
 	}
 	if !NameRegex.MatchString(name) {

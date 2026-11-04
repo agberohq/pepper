@@ -1,6 +1,7 @@
 package core
 
 import (
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,7 +31,7 @@ func NewRuntimeFinder() *RuntimeFinder {
 
 // Python locates the Python interpreter.
 func (f *RuntimeFinder) Python() string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		for _, name := range []string{"python.exe", "python3.exe", "py.exe"} {
 			if p, err := exec.LookPath(name); err == nil {
 				return p
@@ -48,7 +49,7 @@ func (f *RuntimeFinder) Python() string {
 
 // Julia locates the Julia interpreter.
 func (f *RuntimeFinder) Julia() string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		for _, name := range []string{"julia.exe"} {
 			if p, err := exec.LookPath(name); err == nil {
 				return p
@@ -176,7 +177,7 @@ func (f *RuntimeFinder) ClearCache() {
 
 // Node locates the Node.js interpreter.
 func (f *RuntimeFinder) Node() string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		for _, name := range []string{"node.exe", "nodejs.exe"} {
 			if p, err := exec.LookPath(name); err == nil {
 				return p
@@ -289,7 +290,7 @@ func (f *RuntimeFinder) executableDir() string {
 
 func (f *RuntimeFinder) systemPaths() string {
 	var paths []string
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		paths = []string{
 			os.ExpandEnv(`%PROGRAMFILES%\peeper`),
 			os.ExpandEnv(`%PROGRAMFILES%\peeper\python`),
@@ -395,7 +396,7 @@ func (f *RuntimeFinder) juliaExecutableDir() string {
 
 func (f *RuntimeFinder) juliaSystemPaths() string {
 	var paths []string
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		paths = []string{
 			os.ExpandEnv(`%PROGRAMFILES%\peeper`),
 			os.ExpandEnv(`%PROGRAMFILES%\peeper\julia`),
@@ -503,7 +504,7 @@ func (f *RuntimeFinder) nodeExecutableDir() string {
 
 func (f *RuntimeFinder) nodeSystemPaths() string {
 	var paths []string
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		paths = []string{
 			os.ExpandEnv(`%PROGRAMFILES%\peeper`),
 			os.ExpandEnv(`%LOCALAPPDATA%\peeper`),
@@ -648,7 +649,7 @@ func (f *RuntimeFinder) rustExecutableDir() string {
 
 func (f *RuntimeFinder) rustSystemPaths() string {
 	var paths []string
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		paths = []string{
 			os.ExpandEnv(`%PROGRAMFILES%\peeper`),
 			os.ExpandEnv(`%PROGRAMFILES%\peeper\rust`),

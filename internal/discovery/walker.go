@@ -3,6 +3,7 @@ package discovery
 import (
 	"errors"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -54,7 +55,7 @@ func (w *Walker) Walk(dir string) ([]*PluginInfo, error) {
 	var result []*PluginInfo
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasPrefix(name, ".") || name == "__pycache__" || name == "node_modules" {
+		if strings.HasPrefix(name, ".") || name == config.SkipPycache || name == config.SkipNodeModules {
 			continue
 		}
 
@@ -201,11 +202,11 @@ func (w *Walker) isExecutable(path string) bool {
 	if info.IsDir() {
 		return false
 	}
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == config.GOOSWindows {
 		// Windows does not carry POSIX execute bits; executable-ness is an
 		// extension convention. Without this, .exe plugins were never probed.
 		ext := strings.ToLower(filepath.Ext(path))
-		return ext == ".exe" || ext == ".com"
+		return ext == config.ExtExe || ext == config.ExtCom
 	}
 	return info.Mode()&0111 != 0
 }

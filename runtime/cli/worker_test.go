@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 	"time"
 
@@ -45,8 +46,8 @@ func TestWorkerDeadlineZeroRuns(t *testing.T) {
 	}()
 
 	env := envelope.Envelope{
-		ProtoVer: envelope.ProtoVer,
-		MsgType:  envelope.MsgReq,
+		ProtoVer: config.ProtoVer,
+		MsgType:  config.MsgReq,
 		CorrID:   "c1",
 		OriginID: "w-origin",
 		WorkerID: "w0",
@@ -68,7 +69,7 @@ func TestWorkerDeadlineZeroRuns(t *testing.T) {
 		if json.Unmarshal([]byte(msg), &res) != nil {
 			t.Fatalf("undecodable response: %q", msg)
 		}
-		if res.MsgType != envelope.MsgRes {
+		if res.MsgType != config.MsgRes {
 			t.Fatalf("got msg_type %q, want res", string(res.MsgType))
 		}
 	case <-time.After(4 * time.Second):

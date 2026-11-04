@@ -2,6 +2,7 @@ package pepper
 
 import (
 	"context"
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 	"time"
 
@@ -99,14 +100,14 @@ func TestSendCapLoadsRoutesByRuntime(t *testing.T) {
 				t.Fatalf("Subscribe: %v", err)
 			}
 
-			pp.sendCapLoads(wid, envelope.Data{envelope.KeyGroups: []string{wire.GroupDefault}}, tc.announced)
+			pp.sendCapLoads(wid, envelope.Data{config.KeyGroups: []string{wire.GroupDefault}}, tc.announced)
 
 			got, ok := nextTopicCapture(ctx, ch)
 			if !ok {
 				t.Fatalf("no cap_load published for runtime %q", tc.announced)
 			}
-			if got.MsgType != envelope.MsgCapLoad {
-				t.Errorf("msg_type = %q, want %q", got.MsgType, envelope.MsgCapLoad)
+			if got.MsgType != config.MsgCapLoad {
+				t.Errorf("msg_type = %q, want %q", got.MsgType, config.MsgCapLoad)
 			}
 			if got.Cap != tc.wantCap {
 				t.Errorf("cap = %q, want %q", got.Cap, tc.wantCap)

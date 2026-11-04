@@ -2,6 +2,7 @@ package pepper
 
 import (
 	"context"
+	"github.com/agberohq/pepper/internal/config"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,8 @@ func TestRecycleTargetsOneWorker(t *testing.T) {
 		if err := codec.MsgPack.Unmarshal(msg.Data, &env); err != nil {
 			t.Fatalf("decode: %v", err)
 		}
-		if env.MsgType != envelope.MsgWorkerBye {
-			t.Errorf("msg_type = %q, want %q", env.MsgType, envelope.MsgWorkerBye)
+		if env.MsgType != config.MsgWorkerBye {
+			t.Errorf("msg_type = %q, want %q", env.MsgType, config.MsgWorkerBye)
 		}
 		if env.WorkerID != "w-7" {
 			t.Errorf("worker_id = %q, want w-7", env.WorkerID)

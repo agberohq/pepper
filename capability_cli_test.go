@@ -116,7 +116,9 @@ func main() {
 					"description": "echoes text back",
 				}},
 				"invocation": map[string]any{
-					"command": "` + bin + `",
+					// ToSlash keeps the generated Go source valid on Windows:
+					// "C:\Users" inside a quoted string reads as \U hex escapes.
+					"command": "` + filepath.ToSlash(bin) + `",
 					"args":    []string{"--invoke", "{cap}"},
 					"mode":    "json-stdin",
 				},

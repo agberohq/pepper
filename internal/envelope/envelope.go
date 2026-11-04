@@ -1,7 +1,16 @@
 // Package envelope defines the Pepper wire protocol message types.
-// Every message — request, response, error, heartbeat, pipeline control —
-// uses the same Envelope struct. Every field is always present.
+// Every message — request, response, error, heartbeat, pipeline control — uses
+// the same Envelope struct. The protocol vocabulary itself lives in
+// internal/config; these aliases keep the package-local spellings.
 package envelope
+
+import "github.com/agberohq/pepper/internal/config"
+
+type (
+	Type     = config.Type
+	Dispatch = config.Dispatch
+	Code     = config.Code
+)
 
 // Envelope is the universal Pepper wire message.
 // Every field is always present — zero values are explicit, never omitted.

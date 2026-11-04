@@ -3,6 +3,7 @@ package pepper
 import (
 	"context"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"sync/atomic"
 
 	"github.com/agberohq/pepper/internal/bus"
@@ -34,8 +35,8 @@ func (s *BidiStream[In, Out]) Write(chunk In) error {
 	}
 	s.seqNum++
 	msg := envelope.StreamChunk{
-		ProtoVer: envelope.ProtoVer,
-		MsgType:  envelope.MsgStreamChunk,
+		ProtoVer: config.ProtoVer,
+		MsgType:  config.MsgStreamChunk,
 		StreamID: s.streamID,
 		CorrID:   s.corrID,
 		Seq:      s.seqNum,
@@ -65,8 +66,8 @@ func (s *BidiStream[In, Out]) CloseInput() error {
 		s.pp.cfg.Metrics.Gauge(metrics.MetricStreamsActive, float64(s.pp.streamsActive.Add(-1)), nil)
 	}
 	msg := envelope.StreamClose{
-		ProtoVer: envelope.ProtoVer,
-		MsgType:  envelope.MsgStreamClose,
+		ProtoVer: config.ProtoVer,
+		MsgType:  config.MsgStreamClose,
 		StreamID: s.streamID,
 		CorrID:   s.corrID,
 	}

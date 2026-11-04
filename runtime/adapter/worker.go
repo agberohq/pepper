@@ -3,6 +3,7 @@ package adapter
 import (
 	"context"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"sync/atomic"
 	"time"
 
@@ -139,12 +140,12 @@ func (w *BusWorker) handle(ctx context.Context, msg bus.Message) {
 		return
 	}
 	if env.DeadlineMs > 0 && time.Now().UnixMilli() > env.DeadlineMs {
-		w.sendErr(env, envelope.ErrDeadlineExceeded, "deadline exceeded before execution")
+		w.sendErr(env, config.ErrDeadlineExceeded, "deadline exceeded before execution")
 		return
 	}
 	var in map[string]any
 	if err := w.codec.Unmarshal(env.Payload, &in); err != nil {
-		w.sendErr(env, envelope.ErrPayloadInvalid, fmt.Sprintf("decode payload: %v", err))
+		w.sendErr(env, config.ErrPayloadInvalid, fmt.Sprintf("decode payload: %v", err))
 		return
 	}
 	if in == nil {
@@ -172,9 +173,9 @@ func (w *BusWorker) handle(ctx context.Context, msg bus.Message) {
 
 	if err != nil {
 		w.logger.Fields("cap", env.Cap, "corr_id", env.CorrID, "duration_ms", durationMs, "error", err).Warn("adapter exec error")
-		code := envelope.ErrExecError
+		code := config.ErrExecError
 		if reqCtx.Err() != nil {
-			code = envelope.ErrDeadlineExceeded
+			code = config.ErrDeadlineExceeded
 		}
 		w.sendErr(env, code, err.Error())
 		return
@@ -186,13 +187,13 @@ func (w *BusWorker) handle(ctx context.Context, msg bus.Message) {
 func (w *BusWorker) sendResult(env envelope.Envelope, out map[string]any) {
 	payload, err := w.codec.Marshal(out)
 	if err != nil {
-		w.sendErr(env, envelope.ErrExecError, fmt.Sprintf("encode result: %v", err))
+		w.sendErr(env, config.ErrExecError, fmt.Sprintf("encode result: %v", err))
 		return
 	}
 
 	if env.ForwardTo != "" {
 		fwd := map[string]any{
-			"proto_ver":  envelope.ProtoVer,
+			"proto_ver":  config.ProtoVer,
 			"msg_type":   "pipe",
 			"corr_id":    env.CorrID,
 			"origin_id":  env.OriginID,
@@ -210,7 +211,7 @@ func (w *BusWorker) sendResult(env envelope.Envelope, out map[string]any) {
 	}
 
 	resp := map[string]any{
-		"proto_ver": envelope.ProtoVer, "msg_type": string(envelope.MsgRes),
+		"proto_ver": config.ProtoVer, "msg_type": string(config.MsgRes),
 		"corr_id": env.CorrID, "origin_id": env.OriginID,
 		"worker_id": w.id, "cap": env.Cap, "cap_ver": env.CapVer,
 		"hop": env.Hop, "meta": env.Meta, "payload": payload,
@@ -221,7 +222,7 @@ func (w *BusWorker) sendResult(env envelope.Envelope, out map[string]any) {
 
 func (w *BusWorker) sendErr(env envelope.Envelope, code envelope.Code, msg string) {
 	errEnv := map[string]any{
-		"proto_ver": envelope.ProtoVer, "msg_type": string(envelope.MsgErr),
+		"proto_ver": config.ProtoVer, "msg_type": string(config.MsgErr),
 		"corr_id": env.CorrID, "origin_id": env.OriginID,
 		"worker_id": w.id, "cap": env.Cap,
 		"code": string(code), "message": msg, "retryable": code.Retryable(),

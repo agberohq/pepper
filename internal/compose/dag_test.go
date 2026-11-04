@@ -2,6 +2,7 @@ package compose
 
 import (
 	"errors"
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 	"time"
 
@@ -137,7 +138,7 @@ func TestDispatchEnvelopeScatter(t *testing.T) {
 	if env.Cap != "speech.transcribe" {
 		t.Errorf("Cap = %q", env.Cap)
 	}
-	if env.Dispatch != envelope.DispatchAll {
+	if env.Dispatch != config.DispatchAll {
 		t.Errorf("Dispatch = %q, want all", env.Dispatch)
 	}
 	if env.GatherStrategy != string(GatherQuorum) {
@@ -358,7 +359,7 @@ func TestSpecAudioFullPipeline(t *testing.T) {
 	if err := dag.DispatchEnvelope(&env, 2); err != nil {
 		t.Fatalf("stage 2 dispatch: %v", err)
 	}
-	if env.Dispatch != envelope.DispatchAll {
+	if env.Dispatch != config.DispatchAll {
 		t.Errorf("stage 2 Dispatch = %q", env.Dispatch)
 	}
 	if env.ForwardTo != "pepper.pipe.audio_full.stage.3" {

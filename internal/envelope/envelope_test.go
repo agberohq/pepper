@@ -1,6 +1,7 @@
 package envelope
 
 import (
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 	"time"
 )
@@ -13,31 +14,31 @@ func TestMsgTypeValues(t *testing.T) {
 		got  Type
 		want string
 	}{
-		{"req", MsgReq, "req"},
-		{"res", MsgRes, "res"},
-		{"res_chunk", MsgResChunk, "res_chunk"},
-		{"res_end", MsgResEnd, "res_end"},
-		{"err", MsgErr, "err"},
-		{"pipe", MsgPipe, "pipe"},
-		{"cancel", MsgCancel, "cancel"},
-		{"cb_req", MsgCbReq, "cb_req"},
-		{"cb_res", MsgCbRes, "cb_res"},
-		{"stream_open", MsgStreamOpen, "stream_open"},
-		{"stream_chunk", MsgStreamChunk, "stream_chunk"},
-		{"stream_close", MsgStreamClose, "stream_close"},
-		{"stream_ready", MsgStreamReady, "stream_ready"},
-		{"stream_credit", MsgStreamCredit, "stream_credit"},
-		{"stream_pause", MsgStreamPause, "stream_pause"},
-		{"stream_resume", MsgStreamResume, "stream_resume"},
-		{"hb_ping", MsgHbPing, "hb_ping"},
-		{"hb_pong", MsgHbPong, "hb_pong"},
-		{"worker_hello", MsgWorkerHello, "worker_hello"},
-		{"worker_bye", MsgWorkerBye, "worker_bye"},
-		{"cap_load", MsgCapLoad, "cap_load"},
-		{"cap_ready", MsgCapReady, "cap_ready"},
-		{"group_join", MsgGroupJoin, "group_join"},
-		{"group_leave", MsgGroupLeave, "group_leave"},
-		{"broadcast", MsgBroadcast, "broadcast"},
+		{"req", config.MsgReq, "req"},
+		{"res", config.MsgRes, "res"},
+		{"res_chunk", config.MsgResChunk, "res_chunk"},
+		{"res_end", config.MsgResEnd, "res_end"},
+		{"err", config.MsgErr, "err"},
+		{"pipe", config.MsgPipe, "pipe"},
+		{"cancel", config.MsgCancel, "cancel"},
+		{"cb_req", config.MsgCbReq, "cb_req"},
+		{"cb_res", config.MsgCbRes, "cb_res"},
+		{"stream_open", config.MsgStreamOpen, "stream_open"},
+		{"stream_chunk", config.MsgStreamChunk, "stream_chunk"},
+		{"stream_close", config.MsgStreamClose, "stream_close"},
+		{"stream_ready", config.MsgStreamReady, "stream_ready"},
+		{"stream_credit", config.MsgStreamCredit, "stream_credit"},
+		{"stream_pause", config.MsgStreamPause, "stream_pause"},
+		{"stream_resume", config.MsgStreamResume, "stream_resume"},
+		{"hb_ping", config.MsgHbPing, "hb_ping"},
+		{"hb_pong", config.MsgHbPong, "hb_pong"},
+		{"worker_hello", config.MsgWorkerHello, "worker_hello"},
+		{"worker_bye", config.MsgWorkerBye, "worker_bye"},
+		{"cap_load", config.MsgCapLoad, "cap_load"},
+		{"cap_ready", config.MsgCapReady, "cap_ready"},
+		{"group_join", config.MsgGroupJoin, "group_join"},
+		{"group_leave", config.MsgGroupLeave, "group_leave"},
+		{"broadcast", config.MsgBroadcast, "broadcast"},
 	}
 	for _, tc := range cases {
 		if string(tc.got) != tc.want {
@@ -53,11 +54,11 @@ func TestDispatchValues(t *testing.T) {
 		got  Dispatch
 		want string
 	}{
-		{DispatchAny, "any"},
-		{DispatchAll, "all"},
-		{DispatchFirst, "first"},
-		{DispatchVote, "vote"},
-		{DispatchQuorum, "quorum"},
+		{config.DispatchAny, "any"},
+		{config.DispatchAll, "all"},
+		{config.DispatchFirst, "first"},
+		{config.DispatchVote, "vote"},
+		{config.DispatchQuorum, "quorum"},
 	}
 	for _, tc := range cases {
 		if string(tc.got) != tc.want {
@@ -73,28 +74,28 @@ func TestErrorCodeValues(t *testing.T) {
 		got  Code
 		want string
 	}{
-		{ErrCapNotFound, "CAP_NOT_FOUND"},
-		{ErrCapVerMismatch, "CAP_VER_MISMATCH"},
-		{ErrDeadlineExceeded, "DEADLINE_EXCEEDED"},
-		{ErrWorkerOOM, "WORKER_OOM"},
-		{ErrPayloadInvalid, "PAYLOAD_INVALID"},
-		{ErrExecError, "EXEC_ERROR"},
-		{ErrModelOOM, "MODEL_OOM"},
-		{ErrModelTimeout, "MODEL_TIMEOUT"},
-		{ErrModelError, "MODEL_ERROR"},
-		{ErrProtoVer, "PROTO_VER"},
-		{ErrNoWorkers, "NO_WORKERS"},
-		{ErrWorkerShutdown, "WORKER_SHUTTING_DOWN"},
-		{ErrHopLimit, "HOP_LIMIT"},
-		{ErrGroupNotFound, "GROUP_NOT_FOUND"},
-		{ErrQuorumFailed, "QUORUM_FAILED"},
-		{ErrDispatchTimeout, "DISPATCH_TIMEOUT"},
-		{ErrCodecMismatch, "CODEC_MISMATCH"},
-		{ErrStreamError, "STREAM_ERROR"},
-		{ErrCbFailed, "CB_FAILED"},
-		{ErrSessionNotFound, "SESSION_NOT_FOUND"},
-		{ErrPoisonPill, "POISON_PILL"},
-		{ErrCancelled, "CANCELLED"},
+		{config.ErrCapNotFound, "CAP_NOT_FOUND"},
+		{config.ErrCapVerMismatch, "CAP_VER_MISMATCH"},
+		{config.ErrDeadlineExceeded, "DEADLINE_EXCEEDED"},
+		{config.ErrWorkerOOM, "WORKER_OOM"},
+		{config.ErrPayloadInvalid, "PAYLOAD_INVALID"},
+		{config.ErrExecError, "EXEC_ERROR"},
+		{config.ErrModelOOM, "MODEL_OOM"},
+		{config.ErrModelTimeout, "MODEL_TIMEOUT"},
+		{config.ErrModelError, "MODEL_ERROR"},
+		{config.ErrProtoVer, "PROTO_VER"},
+		{config.ErrNoWorkers, "NO_WORKERS"},
+		{config.ErrWorkerShutdown, "WORKER_SHUTTING_DOWN"},
+		{config.ErrHopLimit, "HOP_LIMIT"},
+		{config.ErrGroupNotFound, "GROUP_NOT_FOUND"},
+		{config.ErrQuorumFailed, "QUORUM_FAILED"},
+		{config.ErrDispatchTimeout, "DISPATCH_TIMEOUT"},
+		{config.ErrCodecMismatch, "CODEC_MISMATCH"},
+		{config.ErrStreamError, "STREAM_ERROR"},
+		{config.ErrCbFailed, "CB_FAILED"},
+		{config.ErrSessionNotFound, "SESSION_NOT_FOUND"},
+		{config.ErrPoisonPill, "POISON_PILL"},
+		{config.ErrCancelled, "CANCELLED"},
 	}
 	for _, tc := range cases {
 		if string(tc.got) != tc.want {
@@ -107,13 +108,13 @@ func TestErrorCodeValues(t *testing.T) {
 
 func TestRetryable(t *testing.T) {
 	shouldRetry := []Code{
-		ErrDeadlineExceeded,
-		ErrWorkerOOM,
-		ErrNoWorkers,
-		ErrWorkerShutdown,
-		ErrDispatchTimeout,
-		ErrModelOOM,
-		ErrModelTimeout,
+		config.ErrDeadlineExceeded,
+		config.ErrWorkerOOM,
+		config.ErrNoWorkers,
+		config.ErrWorkerShutdown,
+		config.ErrDispatchTimeout,
+		config.ErrModelOOM,
+		config.ErrModelTimeout,
 	}
 	for _, code := range shouldRetry {
 		if !code.Retryable() {
@@ -122,21 +123,21 @@ func TestRetryable(t *testing.T) {
 	}
 
 	shouldNotRetry := []Code{
-		ErrCapNotFound,
-		ErrCapVerMismatch,
-		ErrPayloadInvalid,
-		ErrExecError,
-		ErrModelError,
-		ErrProtoVer,
-		ErrHopLimit,
-		ErrGroupNotFound,
-		ErrQuorumFailed,
-		ErrCodecMismatch,
-		ErrStreamError,
-		ErrCbFailed,
-		ErrSessionNotFound,
-		ErrPoisonPill,
-		ErrCancelled,
+		config.ErrCapNotFound,
+		config.ErrCapVerMismatch,
+		config.ErrPayloadInvalid,
+		config.ErrExecError,
+		config.ErrModelError,
+		config.ErrProtoVer,
+		config.ErrHopLimit,
+		config.ErrGroupNotFound,
+		config.ErrQuorumFailed,
+		config.ErrCodecMismatch,
+		config.ErrStreamError,
+		config.ErrCbFailed,
+		config.ErrSessionNotFound,
+		config.ErrPoisonPill,
+		config.ErrCancelled,
 	}
 	for _, code := range shouldNotRetry {
 		if code.Retryable() {
@@ -151,10 +152,10 @@ func TestDefaultEnvelopeFields(t *testing.T) {
 	env := DefaultEnvelope()
 
 	if env.ProtoVer != 1 {
-		t.Errorf("ProtoVer = %d, want 1", env.ProtoVer)
+		t.Errorf("config.ProtoVer = %d, want 1", env.ProtoVer)
 	}
-	if env.Dispatch != DispatchAny {
-		t.Errorf("Dispatch = %q, want %q", env.Dispatch, DispatchAny)
+	if env.Dispatch != config.DispatchAny {
+		t.Errorf("Dispatch = %q, want %q", env.Dispatch, config.DispatchAny)
 	}
 	if env.MaxHops != 10 {
 		t.Errorf("MaxHops = %d, want 10", env.MaxHops)
@@ -199,7 +200,7 @@ func TestEnvelopeFieldAssignment(t *testing.T) {
 	env.CapVer = ">=1.0.0"
 	env.Group = "gpu"
 	env.WorkerID = "w-1"
-	env.Dispatch = DispatchAll
+	env.Dispatch = config.DispatchAll
 	env.Quorum = 3
 	env.DeadlineMs = time.Now().Add(30 * time.Second).UnixMilli()
 	env.ReplyTo = "pepper.res.01HORIGIN"
@@ -216,7 +217,7 @@ func TestEnvelopeFieldAssignment(t *testing.T) {
 	if env.CorrID != "01HTEST123" {
 		t.Errorf("CorrID roundtrip failed")
 	}
-	if env.Dispatch != DispatchAll {
+	if env.Dispatch != config.DispatchAll {
 		t.Errorf("Dispatch roundtrip failed")
 	}
 	if env.Hop != 2 {
@@ -266,14 +267,14 @@ func TestHopAndCbDepthAreIndependent(t *testing.T) {
 func TestCancelMsg(t *testing.T) {
 	msg := CancelMsg{
 		ProtoVer: 1,
-		MsgType:  MsgCancel,
+		MsgType:  config.MsgCancel,
 		OriginID: "01HORIGIN",
 	}
 	if msg.ProtoVer != 1 {
-		t.Errorf("ProtoVer = %d, want 1", msg.ProtoVer)
+		t.Errorf("config.ProtoVer = %d, want 1", msg.ProtoVer)
 	}
-	if msg.MsgType != MsgCancel {
-		t.Errorf("MsgType = %q, want %q", msg.MsgType, MsgCancel)
+	if msg.MsgType != config.MsgCancel {
+		t.Errorf("MsgType = %q, want %q", msg.MsgType, config.MsgCancel)
 	}
 	if msg.OriginID != "01HORIGIN" {
 		t.Errorf("OriginID = %q, want 01HORIGIN", msg.OriginID)
@@ -285,7 +286,7 @@ func TestCancelMsg(t *testing.T) {
 func TestHelloFields(t *testing.T) {
 	h := Hello{
 		ProtoVer:        1,
-		MsgType:         MsgWorkerHello,
+		MsgType:         config.MsgWorkerHello,
 		WorkerID:        "w-1",
 		Runtime:         "python",
 		PID:             12345,
@@ -312,7 +313,7 @@ func TestHelloFields(t *testing.T) {
 func TestHbPingFields(t *testing.T) {
 	ping := HbPing{
 		ProtoVer:       1,
-		MsgType:        MsgHbPing,
+		MsgType:        config.MsgHbPing,
 		WorkerID:       "w-1",
 		Runtime:        "go",
 		Load:           42,
@@ -333,7 +334,7 @@ func TestHbPingFields(t *testing.T) {
 func TestCapLoadFields(t *testing.T) {
 	cl := CapLoad{
 		ProtoVer:      1,
-		MsgType:       MsgCapLoad,
+		MsgType:       config.MsgCapLoad,
 		Cap:           "speech.transcribe",
 		CapVer:        "1.0.0",
 		Source:        "./caps/speech/transcribe.py",
@@ -354,7 +355,7 @@ func TestCapLoadFields(t *testing.T) {
 func TestCapReadySuccess(t *testing.T) {
 	cr := CapReady{
 		ProtoVer: 1,
-		MsgType:  MsgCapReady,
+		MsgType:  config.MsgCapReady,
 		WorkerID: "w-1",
 		Cap:      "speech.transcribe",
 		CapVer:   "1.0.0",
@@ -369,7 +370,7 @@ func TestCapReadySuccess(t *testing.T) {
 func TestCapReadyFailure(t *testing.T) {
 	cr := CapReady{
 		ProtoVer: 1,
-		MsgType:  MsgCapReady,
+		MsgType:  config.MsgCapReady,
 		WorkerID: "w-1",
 		Cap:      "speech.transcribe",
 		Error:    "model file not found",
@@ -384,18 +385,18 @@ func TestCapReadyFailure(t *testing.T) {
 func TestErrorStruct(t *testing.T) {
 	e := Error{
 		ProtoVer:  1,
-		MsgType:   MsgErr,
+		MsgType:   config.MsgErr,
 		CorrID:    "01HCORR",
 		OriginID:  "01HORIGIN",
 		WorkerID:  "w-2",
 		Cap:       "doc.parse",
-		Code:      ErrExecError,
+		Code:      config.ErrExecError,
 		Message:   "unhandled exception in run()",
 		Retryable: false,
 		Meta:      map[string]any{},
 	}
-	if e.Code != ErrExecError {
-		t.Errorf("Code = %q, want ErrExecError", e.Code)
+	if e.Code != config.ErrExecError {
+		t.Errorf("Code = %q, want config.ErrExecError", e.Code)
 	}
 	if e.Retryable {
 		t.Error("EXEC_ERROR should not be retryable")

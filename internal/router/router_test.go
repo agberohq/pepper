@@ -3,6 +3,7 @@ package router
 import (
 	"context"
 	"errors"
+	"github.com/agberohq/pepper/internal/config"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func newRouter(t *testing.T) (*Router, *bus.Mock, *pending.Map) {
 func helloMsg(id string, groups []string, caps []string) envelope.Hello {
 	return envelope.Hello{
 		ProtoVer: 1,
-		MsgType:  envelope.MsgWorkerHello,
+		MsgType:  config.MsgWorkerHello,
 		WorkerID: id,
 		Runtime:  "go",
 		Codec:    "msgpack",
@@ -220,7 +221,7 @@ func makeEnv(cap, group string, dispatch envelope.Dispatch) envelope.Envelope {
 
 func TestDispatchAnyRequiresWorker(t *testing.T) {
 	r, _, _ := newRouter(t)
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	err := r.Dispatch(context.Background(), env)
 	if !errors.Is(err, ErrNoWorkers) {
 		t.Errorf("err = %v, want ErrNoWorkers", err)
@@ -233,7 +234,7 @@ func TestDispatchAnyWithWorker(t *testing.T) {
 	r.MarkCapReady("w-1", "echo")
 
 	ch, _ := p.Register("corr-001")
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	err := r.Dispatch(context.Background(), env)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
@@ -265,7 +266,7 @@ func TestDispatchAllPublishes(t *testing.T) {
 	defer cancel()
 	subCh, _ := b.Subscribe(ctx, bus.TopicPub("gpu"))
 
-	env := makeEnv("echo", "gpu", envelope.DispatchAll)
+	env := makeEnv("echo", "gpu", config.DispatchAll)
 	err := r.Dispatch(context.Background(), env)
 	if err != nil {
 		t.Fatalf("Dispatch: %v", err)
@@ -286,7 +287,7 @@ func TestDispatchCancelledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	err := r.Dispatch(ctx, env)
 	if err == nil {
 		t.Error("expected error for cancelled context")
@@ -298,7 +299,7 @@ func TestDispatchZeroDeadlineSafe(t *testing.T) {
 	r.RegisterWorker(helloMsg("w-1", []string{"gpu"}, []string{"echo"}))
 	r.MarkCapReady("w-1", "echo")
 
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	env.DeadlineMs = 0 // zero deadline — must not crash the reaper
 	err := r.Dispatch(context.Background(), env)
 	if err != nil {
@@ -338,7 +339,7 @@ func TestPoisonPillBlocksDispatch(t *testing.T) {
 	r.recordCrash("origin-blocked", "w-1", "echo")
 	r.recordCrash("origin-blocked", "w-1", "echo") // declared
 
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	env.OriginID = "origin-blocked"
 	err := r.Dispatch(context.Background(), env)
 	if !errors.Is(err, ErrPoisonPill) {
@@ -358,7 +359,7 @@ func TestPoisonPillExpires(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 
 	// After TTL, dispatch should succeed
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	env.OriginID = "origin-expire"
 	err := r.Dispatch(context.Background(), env)
 	if errors.Is(err, ErrPoisonPill) {
@@ -465,7 +466,7 @@ func TestResolveInflight(t *testing.T) {
 	r, _, _ := newRouter(t)
 	r.RegisterWorker(helloMsg("w-1", []string{"gpu"}, nil))
 
-	env := makeEnv("echo", "gpu", envelope.DispatchAny)
+	env := makeEnv("echo", "gpu", config.DispatchAny)
 	env.WorkerID = "w-1"
 	r.trackInFlight(env)
 

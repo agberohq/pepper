@@ -2,6 +2,7 @@ package inspect
 
 import (
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"time"
 
 	"github.com/agberohq/pepper/internal/envelope"
@@ -36,27 +37,27 @@ type Event struct {
 func (e Event) Format() string {
 	ts := e.Time.Format("15:04:05.000")
 	switch envelope.Type(e.Type) {
-	case envelope.MsgReq:
+	case config.MsgReq:
 		return fmt.Sprintf("%s → req   %-26s %-20s group=%-8s dispatch=%-6s hop=%d",
 			ts, shortID(e.CorrID), e.Cap, e.Group, e.Dispatch, e.Hop)
-	case envelope.MsgRes:
+	case config.MsgRes:
 		return fmt.Sprintf("%s ← res   %-26s %-20s worker=%-8s latency=%dms hop=%d",
 			ts, shortID(e.CorrID), e.Cap, e.WorkerID, e.LatencyMs, e.Hop)
-	case envelope.MsgErr:
+	case config.MsgErr:
 		return fmt.Sprintf("%s ← err   %-26s %-20s %s",
 			ts, shortID(e.CorrID), e.Cap, e.ErrCode)
-	case envelope.MsgPipe:
+	case config.MsgPipe:
 		return fmt.Sprintf("%s ⇢ pipe  %-26s %-20s worker=%-8s hop=%d",
 			ts, shortID(e.CorrID), e.Cap, e.WorkerID, e.Hop)
-	case envelope.MsgResChunk:
+	case config.MsgResChunk:
 		return fmt.Sprintf("%s ~ chunk %-26s %-20s worker=%-8s",
 			ts, shortID(e.CorrID), e.Cap, e.WorkerID)
-	case envelope.MsgCancel:
+	case config.MsgCancel:
 		return fmt.Sprintf("%s ✗ cancel %-26s (ctx cancelled)", ts, shortID(e.OriginID))
-	case envelope.MsgHbPing:
+	case config.MsgHbPing:
 		return fmt.Sprintf("%s   hb    %-8s load=%d groups=%v runtime=%s",
 			ts, e.WorkerID, e.Load, e.Groups, e.Runtime)
-	case envelope.MsgCbReq:
+	case config.MsgCbReq:
 		return fmt.Sprintf("%s ↩ cb    %-26s %-20s worker=%-8s depth=%d",
 			ts, shortID(e.CorrID), e.Cap, e.WorkerID, e.CbDepth)
 	default:

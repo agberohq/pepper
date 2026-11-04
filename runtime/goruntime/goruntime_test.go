@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -89,7 +90,7 @@ func makeEnvelope(cap string, payload map[string]any) ([]byte, error) {
 		return nil, err
 	}
 	env := envelope.DefaultEnvelope()
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	env.CorrID = "corr-001"
 	env.OriginID = "origin-001"
 	env.Cap = cap
@@ -198,7 +199,7 @@ func TestHandleMessageEcho(t *testing.T) {
 		if unmarshalErr != nil {
 			t.Fatalf("unmarshal response: %v", unmarshalErr)
 		}
-		if resp["msg_type"] != string(envelope.MsgRes) {
+		if resp["msg_type"] != string(config.MsgRes) {
 			t.Errorf("msg_type = %v, want res", resp["msg_type"])
 		}
 		if resp["worker_id"] != "w-test" {
@@ -223,7 +224,7 @@ func TestHandleMessageDeadlineExceeded(t *testing.T) {
 	// Expired deadline
 	p, _ := json.Marshal(map[string]any{"x": 1})
 	env := envelope.DefaultEnvelope()
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	env.CorrID = "corr-dl"
 	env.OriginID = "origin-dl"
 	env.Cap = "echo"
@@ -237,10 +238,10 @@ func TestHandleMessageDeadlineExceeded(t *testing.T) {
 	case msg := <-resCh:
 		var resp map[string]any
 		json.Unmarshal(msg.Data, &resp)
-		if resp["msg_type"] != string(envelope.MsgErr) {
+		if resp["msg_type"] != string(config.MsgErr) {
 			t.Errorf("msg_type = %v, want err", resp["msg_type"])
 		}
-		if resp["code"] != string(envelope.ErrDeadlineExceeded) {
+		if resp["code"] != string(config.ErrDeadlineExceeded) {
 			t.Errorf("code = %v, want DEADLINE_EXCEEDED", resp["code"])
 		}
 	case <-time.After(2 * time.Second):
@@ -261,7 +262,7 @@ func TestHandleMessageHopLimit(t *testing.T) {
 
 	p, _ := json.Marshal(map[string]any{})
 	env := envelope.DefaultEnvelope()
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	env.CorrID = "corr-hop"
 	env.OriginID = "origin-hop"
 	env.Cap = "echo"
@@ -277,7 +278,7 @@ func TestHandleMessageHopLimit(t *testing.T) {
 	case msg := <-resCh:
 		var resp map[string]any
 		json.Unmarshal(msg.Data, &resp)
-		if resp["code"] != string(envelope.ErrHopLimit) {
+		if resp["code"] != string(config.ErrHopLimit) {
 			t.Errorf("code = %v, want HOP_LIMIT", resp["code"])
 		}
 	case <-time.After(2 * time.Second):
@@ -299,7 +300,7 @@ func TestHandleMessageExecError(t *testing.T) {
 
 	// patch origin
 	env := envelope.DefaultEnvelope()
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	env.CorrID = "corr-err"
 	env.OriginID = "origin-err"
 	env.Cap = "echo"
@@ -314,10 +315,10 @@ func TestHandleMessageExecError(t *testing.T) {
 	case msg := <-resCh:
 		var resp map[string]any
 		json.Unmarshal(msg.Data, &resp)
-		if resp["msg_type"] != string(envelope.MsgErr) {
+		if resp["msg_type"] != string(config.MsgErr) {
 			t.Errorf("msg_type = %v, want err", resp["msg_type"])
 		}
-		if resp["code"] != string(envelope.ErrExecError) {
+		if resp["code"] != string(config.ErrExecError) {
 			t.Errorf("code = %v, want EXEC_ERROR", resp["code"])
 		}
 	case <-time.After(2 * time.Second):
@@ -365,7 +366,7 @@ func TestBroadcastCancelStopsLongRunningWork(t *testing.T) {
 	// Dispatch a slow request
 	p, _ := json.Marshal(map[string]any{})
 	env := envelope.DefaultEnvelope()
-	env.MsgType = envelope.MsgReq
+	env.MsgType = config.MsgReq
 	env.CorrID = "corr-cancel"
 	env.OriginID = "origin-cancel"
 	env.Cap = "echo"
@@ -423,7 +424,7 @@ func TestConcurrentRequests(t *testing.T) {
 
 		p, _ := json.Marshal(map[string]any{"i": i})
 		env := envelope.DefaultEnvelope()
-		env.MsgType = envelope.MsgReq
+		env.MsgType = config.MsgReq
 		env.CorrID = corrID
 		env.OriginID = origID
 		env.Cap = "echo"

@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -201,7 +202,7 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 	if r.spec.OutputMode == OutputTempFile {
 		glob := r.spec.OutputGlob
 		if glob == "" {
-			glob = "output-*.bin"
+			glob = config.DefaultOutputGlob
 		}
 		outputPath = r.tmpFilePath(glob)
 		cleanup = append(cleanup, func() { _ = os.Remove(outputPath) })
@@ -231,7 +232,7 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 	// Set environment variables including PEPPER_CAP_NAME
 	env := append(os.Environ(), r.spec.Env...)
 	if r.capName != "" {
-		env = append(env, "PEPPER_CAP_NAME="+r.capName)
+		env = append(env, config.EnvCapName+"="+r.capName)
 	}
 	cmd.Env = env
 
@@ -260,14 +261,14 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 	// Execute
 	// Output is capped so a runaway tool cannot grow host RSS until OOM. The
 	// prober (discovery) uses the same pattern for the same reason.
-	var stdout = newCappedBuffer(maxStdoutBytes)
-	var stderr = newCappedBuffer(maxStderrBytes)
+	var stdout = newCappedBuffer(config.MaxStdoutBytes)
+	var stderr = newCappedBuffer(config.MaxStderrBytes)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 
 	// A grandchild holding the pipes would otherwise block Wait long after the
 	// context kill.
-	cmd.WaitDelay = cliWaitDelay
+	cmd.WaitDelay = waitDelay
 
 	if err := cmd.Run(); err != nil {
 		capDesc := r.spec.Command
@@ -276,7 +277,7 @@ func (r *Runner) Run(ctx context.Context, in map[string]any) (map[string]any, er
 		}
 		if stderr.over {
 			return nil, fmt.Errorf("cli.Run: %s: stderr exceeded %d bytes; %w",
-				capDesc, maxStderrBytes, err)
+				capDesc, config.MaxStderrBytes, err)
 		}
 		return nil, fmt.Errorf("cli.Run: %s: %w (stderr: %s)",
 			capDesc, err, truncate(stderr.String(), 256))
@@ -298,7 +299,7 @@ func (r *Runner) writeTempFile(in map[string]any) (string, bool, error) {
 
 	glob := r.spec.InputGlob
 	if glob == "" {
-		glob = "input-*.bin"
+		glob = config.DefaultInputGlob
 	}
 	path := r.tmpFilePath(glob)
 
@@ -365,17 +366,11 @@ func sortedKeys(in map[string]any) []string {
 	return keys
 }
 
-// Output caps for subprocess I/O. Generous for real workloads, but a runaway
-// or looping tool now fails the call instead of growing host RSS until OOM.
-const (
-	maxStdoutBytes = 64 << 20 // 64 MiB
-	maxStderrBytes = 1 << 20  // 1 MiB
-	cliWaitDelay   = 250 * time.Millisecond
-)
-
 // cappedBuffer is a bytes.Buffer that fails the write once the cap is hit,
 // so the recorded `over` flag can distinguish "exceeded the cap" from other
 // output errors.
+const waitDelay = 250 * time.Millisecond
+
 type cappedBuffer struct {
 	buf   bytes.Buffer
 	limit int
@@ -456,11 +451,11 @@ func (r *Runner) substituteArgs(in map[string]any, inputPath, outputPath string)
 	// field and make argv depend on map order.
 	args := make([]string, len(r.spec.Args))
 	for i, arg := range r.spec.Args {
-		arg = strings.ReplaceAll(arg, "{input}", inputPath)
-		arg = strings.ReplaceAll(arg, "{output}", outputPath)
+		arg = strings.ReplaceAll(arg, config.PlaceholderIn, inputPath)
+		arg = strings.ReplaceAll(arg, config.PlaceholderOut, outputPath)
 		// Substitute {cap} with the capability name
 		if r.capName != "" {
-			arg = strings.ReplaceAll(arg, "{cap}", r.capName)
+			arg = strings.ReplaceAll(arg, config.PlaceholderCap, r.capName)
 		}
 		args[i] = arg
 	}

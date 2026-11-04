@@ -3,6 +3,7 @@ package compose
 import (
 	"errors"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"time"
 
 	"github.com/agberohq/pepper/internal/envelope"
@@ -107,7 +108,7 @@ func (d *DAG) DispatchEnvelope(env *envelope.Envelope, stageIdx int) error {
 	case *ScatterStage:
 		env.Cap = s.Cap
 		env.Group = s.Group
-		env.Dispatch = envelope.DispatchAll
+		env.Dispatch = config.DispatchAll
 		env.GatherAt = pipeTopicForStage(d.Name, stageIdx) + ".gather"
 		env.GatherStrategy = string(s.GatherStrategy)
 		env.GatherQuorum = s.GatherQuorum

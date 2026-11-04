@@ -34,8 +34,10 @@ package insaddr
 
 import (
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"net"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -54,22 +56,22 @@ const (
 
 func (k Kind) String() string {
 	if k == KindTransport {
-		return "transport"
+		return config.KindTransportLabel
 	}
-	return "discovery"
+	return config.KindDiscoveryLabel
 }
 
 // Scheme is the parsed address family.
 type Scheme string
 
 const (
-	SchemeUnix  Scheme = "unix"
-	SchemeTCP   Scheme = "tcp"
-	SchemeAuto  Scheme = "auto"
+	SchemeUnix  Scheme = config.SchemeUnix
+	SchemeTCP   Scheme = config.SchemeTCP
+	SchemeAuto  Scheme = config.ArgAuto
 	SchemeName  Scheme = "name"
-	SchemeRedis Scheme = "redis"
-	SchemeNATS  Scheme = "nats"
-	SchemeMesh  Scheme = "mesh"
+	SchemeRedis Scheme = config.SchemeRedis
+	SchemeNATS  Scheme = config.SchemeNATS
+	SchemeMesh  Scheme = config.ArgMesh
 )
 
 // Address is a parsed inspector address. Use Parse to build one and String for
@@ -104,7 +106,7 @@ type Address struct {
 // addressParams are the query parameters a transport address may carry:
 // timeout=30s sets the dial and per-query deadline.
 var addressParams = map[string]bool{
-	"timeout": true,
+	config.QueryTimeout: true,
 }
 
 // Timeout returns the deadline asked for in the address, if any.
@@ -112,7 +114,7 @@ func (a Address) Timeout() (time.Duration, bool) {
 	if len(a.Query) == 0 {
 		return 0, false
 	}
-	raw := strings.TrimSpace(a.Query.Get("timeout"))
+	raw := strings.TrimSpace(a.Query.Get(config.QueryTimeout))
 	if raw == "" {
 		return 0, false
 	}
@@ -132,7 +134,7 @@ func withQuery(raw string, u *url.URL) (url.Values, error) {
 				"inspector address %q has unsupported parameter %q — supported: timeout", raw, k)
 		}
 	}
-	if v := q.Get("timeout"); v != "" {
+	if v := q.Get(config.QueryTimeout); v != "" {
 		d, err := time.ParseDuration(strings.TrimSpace(v))
 		if err != nil || d <= 0 {
 			return nil, fmt.Errorf("inspector address %q has an invalid timeout %q (want e.g. 30s)", raw, v)
@@ -154,26 +156,26 @@ func Parse(raw string) (Address, error) {
 
 	lower := strings.ToLower(trimmed)
 	switch lower {
-	case "auto":
+	case config.ArgAuto:
 		return Address{Raw: raw, Scheme: SchemeAuto, Kind: KindDiscovery}, nil
-	case "mesh":
+	case config.ArgMesh:
 		return Address{Raw: raw, Scheme: SchemeMesh, Kind: KindDiscovery}, nil
 	}
 
-	if strings.HasPrefix(lower, "name@") {
-		name := strings.TrimSpace(trimmed[len("name@"):])
+	if strings.HasPrefix(lower, config.NamePrefix) {
+		name := strings.TrimSpace(trimmed[len(config.NamePrefix):])
 		if name == "" {
 			return Address{}, fmt.Errorf("inspector address %q has no instance name", raw)
 		}
 		return Address{Raw: raw, Scheme: SchemeName, Kind: KindDiscovery, Name: name}, nil
 	}
 
-	if strings.Contains(trimmed, "://") {
+	if strings.Contains(trimmed, config.SchemeSep) {
 		return parseURL(raw, trimmed)
 	}
 
 	// Bare value: sniff.
-	if strings.HasPrefix(trimmed, ".") || strings.ContainsRune(trimmed, '/') {
+	if path := isPathy(trimmed); path {
 		return Address{Raw: raw, Scheme: SchemeUnix, Kind: KindTransport, Path: trimmed}, nil
 	}
 	if host, port, err := net.SplitHostPort(trimmed); err == nil && isPort(port) {
@@ -185,19 +187,43 @@ func Parse(raw string) (Address, error) {
 			"use path:// or tcp:// to be explicit", raw, "/")
 }
 
+// isPathy reports whether a bare address should be sniffed as a socket path:
+// a leading dot, or any forward slash. On Windows a backslash counts as a
+// separator too.
+func isPathy(raw string) bool {
+	if strings.HasPrefix(raw, ".") || strings.ContainsRune(raw, '/') {
+		return true
+	}
+	return runtime.GOOS == config.GOOSWindows && strings.ContainsRune(raw, '\\')
+}
+
 func parseURL(raw, trimmed string) (Address, error) {
 	u, err := url.Parse(trimmed)
+	if err != nil && strings.ContainsRune(trimmed, '\\') {
+		// A Windows path inside a URL (unix://C:\tmp\tap.sock) is read as a
+		// port by url.Parse. Swap separators for parsing; the Windows drive
+		// spelling below puts the path back afterwards.
+		u, err = url.Parse(strings.ReplaceAll(trimmed, "\\", "/"))
+	}
 	if err != nil {
 		return Address{}, fmt.Errorf("invalid inspector address %q: %w", raw, err)
 	}
 
 	switch strings.ToLower(u.Scheme) {
-	case "unix", "file":
+	case config.SchemeUnix, config.SchemeFile:
 		// unix:///tmp/x → Path=/tmp/x; file://tmp/x and unix://tmp/x are read as
 		// absolute paths too, which is what people mean when they write them.
 		path := u.Path
 		if u.Host != "" {
 			path = "/" + u.Host + u.Path
+		}
+		// A Windows drive path reads as /C:/Users after URL folding; the
+		// listener wants C:\Users, so drop the leading slash there. Unambiguous
+		// on Windows, where a POSIX path cannot be spelled that way with a
+		// drive letter.
+		if runtime.GOOS == config.GOOSWindows && len(path) > 2 &&
+			path[0] == '/' && path[2] == ':' {
+			path = path[1:]
 		}
 		if path == "" {
 			return Address{}, fmt.Errorf("inspector address %q has no socket path", raw)
@@ -208,12 +234,15 @@ func parseURL(raw, trimmed string) (Address, error) {
 		}
 		return Address{Raw: raw, Scheme: SchemeUnix, Kind: KindTransport, Path: path, Query: q}, nil
 
-	case "path":
+	case config.SchemePath:
 		path := u.Path
 		if u.Host != "" {
 			path = u.Host + u.Path
-			if !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, ".") {
-				// path://tap.sock — relative to the working directory.
+			// path://tap.sock is relative to the working directory; an absolute
+			// drive spelling from a Windows path is not.
+			isDrive := len(path) > 1 && path[0] != '/' && strings.ContainsRune(path, ':') &&
+				strings.ContainsRune(path[:2], ':')
+			if !strings.HasPrefix(path, "/") && !strings.HasPrefix(path, ".") && !isDrive {
 				path = "./" + path
 			}
 		}
@@ -226,7 +255,7 @@ func parseURL(raw, trimmed string) (Address, error) {
 		}
 		return Address{Raw: raw, Scheme: SchemeUnix, Kind: KindTransport, Path: path, Query: q}, nil
 
-	case "tcp":
+	case config.SchemeTCP:
 		host := u.Hostname()
 		port := u.Port()
 		if host == "" || port == "" {
@@ -241,7 +270,7 @@ func parseURL(raw, trimmed string) (Address, error) {
 		}
 		return Address{Raw: raw, Scheme: SchemeTCP, Kind: KindTransport, Host: host, Port: port, Query: q}, nil
 
-	case "redis", "nats":
+	case config.SchemeRedis, config.SchemeNATS:
 		scheme := SchemeRedis
 		if strings.EqualFold(u.Scheme, "nats") {
 			scheme = SchemeNATS
@@ -260,9 +289,9 @@ func parseURL(raw, trimmed string) (Address, error) {
 func (a Address) Network() string {
 	switch a.Scheme {
 	case SchemeUnix:
-		return "unix"
+		return config.SchemeUnix
 	case SchemeTCP:
-		return "tcp"
+		return config.SchemeTCP
 	default:
 		return ""
 	}

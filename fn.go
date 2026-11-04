@@ -2,6 +2,7 @@ package pepper
 
 import (
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"net"
 	"path/filepath"
 	"time"
@@ -165,8 +166,8 @@ func (p *Pepper) buildCapLoad(spec *registry.Spec) envelope.CapLoad {
 		mc = DefaultMaxConcurrent
 	}
 	return envelope.CapLoad{
-		ProtoVer:      envelope.ProtoVer,
-		MsgType:       envelope.MsgCapLoad,
+		ProtoVer:      config.ProtoVer,
+		MsgType:       config.MsgCapLoad,
 		Cap:           spec.Name,
 		CapVer:        spec.Version,
 		Source:        source,

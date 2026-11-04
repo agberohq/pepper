@@ -3,6 +3,7 @@ package discovery
 import (
 	"bufio"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"os"
 	"regexp"
 	"strconv"
@@ -48,15 +49,15 @@ func (p *HeaderParser) parseReaderGeneric(r *bufio.Reader, name string) (map[str
 			line = strings.TrimRight(line, "\r\n")
 
 			switch {
-			case lineNum == 1 && strings.HasPrefix(line, "#!"):
+			case lineNum == 1 && strings.HasPrefix(line, config.Shebang):
 				// shebang — skip
 			case strings.TrimSpace(line) == "":
 				// blank — skip
-			case strings.HasPrefix(line, "#"):
+			case strings.HasPrefix(line, config.CommentHash):
 				if key, value, ok := p.parseHashComment(line); ok {
 					headers[key] = value // last key wins, matching cap.py/cap.jl
 				}
-			case strings.HasPrefix(line, "//"):
+			case strings.HasPrefix(line, config.CommentSlash):
 				if key, value, ok := p.parseSlashComment(line); ok {
 					headers[key] = value // last key wins, matching cap.js/main.rs
 				}
@@ -76,15 +77,15 @@ func (p *HeaderParser) parseReaderGeneric(r *bufio.Reader, name string) (map[str
 
 func (p *HeaderParser) parseHashComment(line string) (string, string, bool) {
 	// # pepper:key = value
-	rest := strings.TrimPrefix(line, "#")
+	rest := strings.TrimPrefix(line, config.CommentHash)
 	rest = strings.TrimSpace(rest)
 
-	if !strings.HasPrefix(rest, "pepper:") {
+	if !strings.HasPrefix(rest, config.PepperPrefix) {
 		// Plain comment, not a pepper header — don't stop, just skip
 		return "", "", false
 	}
 
-	rest = strings.TrimPrefix(rest, "pepper:")
+	rest = strings.TrimPrefix(rest, config.PepperPrefix)
 	rest = strings.TrimSpace(rest)
 
 	idx := strings.Index(rest, "=")
@@ -101,18 +102,18 @@ func (p *HeaderParser) parseHashComment(line string) (string, string, bool) {
 func (p *HeaderParser) parseSlashComment(line string) (string, string, bool) {
 	// // pepper:key = value
 	// Skip Rust doc comments: //!
-	if strings.HasPrefix(line, "//!") {
+	if strings.HasPrefix(line, config.CommentRustDoc) {
 		return "", "", false
 	}
 
-	rest := strings.TrimPrefix(line, "//")
+	rest := strings.TrimPrefix(line, config.CommentSlash)
 	rest = strings.TrimSpace(rest)
 
-	if !strings.HasPrefix(rest, "pepper:") {
+	if !strings.HasPrefix(rest, config.PepperPrefix) {
 		return "", "", false
 	}
 
-	rest = strings.TrimPrefix(rest, "pepper:")
+	rest = strings.TrimPrefix(rest, config.PepperPrefix)
 	rest = strings.TrimSpace(rest)
 
 	idx := strings.Index(rest, "=")
@@ -125,37 +126,33 @@ func (p *HeaderParser) parseSlashComment(line string) (string, string, bool) {
 	return strings.TrimSpace(rest[:idx]), strings.TrimSpace(rest[idx+1:]), true
 }
 
-// DefaultScriptVersion is assigned when a script declares no pepper:version.
-// It matches docs/SPEC.md §4.2 (and the runtimes' own decorator default).
-const DefaultScriptVersion = "1.0.0"
-
 // ParsePluginInfo converts parsed headers to a PluginInfo for a script file.
 //
-// Only the header keys documented in docs/SPEC.md §4.2 are read. Unknown keys
+// Only the documented header keys are read. Unknown keys
 // are ignored, exactly as the worker parsers ignore them — discovery must not
 // invent header keys that no runtime understands.
 func ParsePluginInfo(path string, headers map[string]string) *PluginInfo {
 	// Name: header wins, otherwise derived from the path (SPEC §4.4).
-	name := strings.TrimSpace(headers["name"])
+	name := strings.TrimSpace(headers[config.HeaderName])
 	if name == "" {
 		name = DeriveName(path)
 	}
 
 	// Version: SPEC §4.2 default.
-	version := strings.TrimSpace(headers["version"])
+	version := strings.TrimSpace(headers[config.HeaderVersion])
 	if version == "" {
-		version = DefaultScriptVersion
+		version = config.DefaultScriptVersion
 	}
 
-	description := strings.TrimSpace(headers["description"])
+	description := strings.TrimSpace(headers[config.HeaderDescription])
 
 	cap := PluginCapability{
 		Name:          name,
 		Description:   description,
-		Groups:        parseGroups(headers["groups"]),
-		Deps:          parseGroups(headers["deps"]),
-		Timeout:       parseDuration(headers["timeout"]),
-		MaxConcurrent: parseInt(headers["max_concurrent"], 0),
+		Groups:        parseGroups(headers[config.HeaderGroups]),
+		Deps:          parseGroups(headers[config.HeaderDeps]),
+		Timeout:       parseDuration(headers[config.HeaderTimeout]),
+		MaxConcurrent: parseInt(headers[config.HeaderMaxConcurrent], 0),
 		Invocation:    Invocation{Mode: InvocationScript},
 	}
 
@@ -221,7 +218,7 @@ func parseInt(s string, defaultVal int) int {
 // Rust capabilities declare identity in the capability! macro, not in headers.
 // The Rust worker serves cap_load only for names the macro declares
 // (runtime/rust/src/worker.rs), so a header-derived name fails on every call.
-// Discovery therefore reads the macro textually, as docs/SPEC.md §4.5 requires.
+// Discovery therefore reads the macro textually.
 var (
 	rustMacroName    = regexp.MustCompile(`(?m)\bname\s*:\s*"([^"]+)"`)
 	rustMacroVersion = regexp.MustCompile(`(?m)\bversion\s*:\s*"([^"]+)"`)
@@ -252,7 +249,7 @@ func ParseRustPluginInfo(path string) (*PluginInfo, error) {
 
 	version := firstSubmatch(rustMacroVersion, text)
 	if version == "" {
-		version = DefaultScriptVersion
+		version = config.DefaultScriptVersion
 	}
 
 	cap := PluginCapability{

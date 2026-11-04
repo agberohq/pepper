@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/agberohq/pepper/internal/config"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -16,7 +17,7 @@ import (
 // A response declaring anything else is a failed plugin, never guessed at.
 const ProtocolV1 = 1
 
-// Probe budgets mirror docs/SPEC.md §5.3.
+// Probe budgets.
 const (
 	defaultProbeTimeout = 2 * time.Second
 	defaultTotalBudget  = 5 * time.Second
@@ -204,7 +205,7 @@ func CompileToSpecs(info *PluginInfo) ([]*CompiledSpec, error) {
 
 	version := strings.TrimSpace(info.Version)
 	if version == "" {
-		version = DefaultScriptVersion
+		version = config.DefaultScriptVersion
 	}
 
 	var specs []*CompiledSpec
@@ -253,17 +254,17 @@ func CompileToSpecs(info *PluginInfo) ([]*CompiledSpec, error) {
 }
 
 // compileInvocation applies the protocol-v1 defaults and validates the
-// invocation contract (docs/SPEC.md §5.5).
+// invocation contract.
 func compileInvocation(info *PluginInfo, inv Invocation) (Invocation, error) {
 	if inv.Command == "" {
 		// A plugin is invoked through its own executable unless it says otherwise.
 		inv.Command = info.Source
 	}
 	if len(inv.Args) == 0 {
-		inv.Args = []string{"--invoke", "{cap}"}
+		inv.Args = []string{"--invoke", config.PlaceholderCap}
 	}
 
-	// Resolve WorkDir against the executable now (docs/SPEC.md §5.5): the runner
+	// Resolve WorkDir against the executable now: the runner
 	// assigns it to cmd.Dir, where a relative value would resolve against the
 	// host's working directory.
 	if inv.WorkDir != "" && !filepath.IsAbs(inv.WorkDir) {
@@ -287,21 +288,21 @@ func compileInvocation(info *PluginInfo, inv Invocation) (Invocation, error) {
 	if outMode == "tempfile" && inv.OutputGlob == "" {
 		return inv, errors.New("output mode temp-file requires output_glob")
 	}
-	if inMode == "tempfile" && !usesPlaceholder(inv.Args, "{input}") {
+	if inMode == "tempfile" && !usesPlaceholder(inv.Args, config.PlaceholderIn) {
 		// The runner writes the temp file, but with no {input} placeholder the
 		// tool never receives its path: the payload is silently discarded and
 		// every invocation fails downstream with no discovery-time signal.
 		return inv, errors.New("input mode temp-file requires {input} in args")
 	}
-	if inMode != "tempfile" && usesPlaceholder(inv.Args, "{input}") {
+	if inMode != "tempfile" && usesPlaceholder(inv.Args, config.PlaceholderIn) {
 		return inv, errors.New("{input} requires input mode temp-file")
 	}
-	if usesPlaceholder(inv.Args, "{output}") && outMode != "tempfile" {
+	if usesPlaceholder(inv.Args, config.PlaceholderOut) && outMode != "tempfile" {
 		return inv, errors.New("{output} requires output mode temp-file")
 	}
 
 	// A plugin with several capabilities must say which one to run.
-	if len(info.Capabilities) > 1 && !usesPlaceholder(inv.Args, "{cap}") {
+	if len(info.Capabilities) > 1 && !usesPlaceholder(inv.Args, config.PlaceholderCap) {
 		return inv, errors.New("multi-capability plugin requires {cap} in args")
 	}
 

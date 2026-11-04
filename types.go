@@ -46,6 +46,17 @@ type workerEntry struct {
 	caps        []string
 	ready       bool
 	wc          WorkerConfig
+
+	// Process tracking, for spawned workers only (Python and friends). done is
+	// closed when the process exits, so boot can fail fast instead of waiting
+	// out the timeout on a worker that already died.
+	done        chan struct{}
+	doneOnce    sync.Once
+	mu          sync.Mutex
+	exitErr     error
+	stderr      *logTail
+	interpreter string
+	runtimePath string
 }
 
 // WorkerError is returned when a worker process reports a typed error code.

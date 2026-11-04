@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/agberohq/pepper/internal/config"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,6 +17,7 @@ import (
 	blobpkg "github.com/agberohq/pepper/internal/blob"
 	"github.com/agberohq/pepper/internal/bus"
 	"github.com/agberohq/pepper/internal/compose"
+	"github.com/agberohq/pepper/internal/config"
 	"github.com/agberohq/pepper/internal/coord"
 	"github.com/agberohq/pepper/internal/core"
 	"github.com/agberohq/pepper/internal/envelope"
@@ -238,14 +239,7 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 	}
 
 	if len(allSpecs) > 0 {
-		bootTimeout := p.cfg.BootTimeout
-		if bootTimeout <= 0 {
-			bootTimeout = p.cfg.DefaultTimeout
-		}
-		if bootTimeout <= 0 {
-			bootTimeout = DefaultShutdownTimeout
-		}
-		bootCtx, bootCancel := context.WithTimeout(bgCtx, bootTimeout)
+		bootCtx, bootCancel := context.WithTimeout(bgCtx, p.bootTimeout())
 		defer bootCancel()
 		// Wait for the first worker to become ready via channel notification
 		// instead of polling every 30ms. The channel is created before booting
@@ -289,13 +283,17 @@ func (p *Pepper) bootRuntime(ctx context.Context) error {
 		}
 
 		if rt.readyWorkers.Load() == 0 {
-			select {
-			case <-rt.firstWorkerReady:
-			case <-bootCtx.Done():
-				if rt.readyWorkers.Load() == 0 {
-					bgCancel()
-					return fmt.Errorf("pepper: boot: timed out waiting for a worker to become ready")
+			var spawned []string
+			for i, wc := range p.cfg.Workers {
+				wID := wc.ID
+				if wID == "" {
+					wID = fmt.Sprintf("w-%d", i+1)
 				}
+				spawned = append(spawned, wID)
+			}
+			if err := p.waitForFirstWorker(bootCtx, spawned); err != nil {
+				bgCancel()
+				return err
 			}
 		}
 	}
@@ -983,10 +981,15 @@ func (p *Pepper) spawnPythonWorker(ctx context.Context, wc WorkerConfig, workerI
 		envVars = append(envVars, "PYTHONPATH="+abs)
 	}
 
-	cmd := exec.CommandContext(ctx, defaultFinder.Python(), rtPath)
+	interpreter := defaultFinder.Python()
+	stderrTail := newLogTail(8 << 10)
+
+	cmd := exec.CommandContext(ctx, interpreter, rtPath)
 	cmd.Env = append(os.Environ(), envVars...)
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr // raw process errors only — structured logs go to fd 3
+	// Raw process errors only — structured logs go to fd 3. The tail keeps the
+	// last few KiB so a worker that dies on boot can be explained.
+	cmd.Stderr = io.MultiWriter(os.Stderr, stderrTail)
 
 	// Configure cross-platform child-process lifecycle (replaces the old
 	// pdeathsig_*.go build-tag files). On Linux this sets Pdeathsig=SIGKILL;
@@ -1011,6 +1014,13 @@ func (p *Pepper) spawnPythonWorker(ctx context.Context, wc WorkerConfig, workerI
 		}
 	}
 
+	p.logger.Fields(
+		"worker", workerID,
+		"interpreter", interpreter,
+		"runtime", rtPath,
+		"bus", busAddr,
+	).Debug("spawning python worker")
+
 	if err := cmd.Start(); err != nil {
 		if logW != nil {
 			_ = logR.Close()
@@ -1027,10 +1037,17 @@ func (p *Pepper) spawnPythonWorker(ctx context.Context, wc WorkerConfig, workerI
 		_ = logW.Close() // parent closes write end; child holds the only reference
 		go p.pipeWorkerLogs(logR, workerID, string(registry.RuntimePython))
 	}
-	p.rt.workerStates.Store(workerID, &workerEntry{id: workerID, groups: groups, wc: wc, busAddr: busAddr})
+	entry := &workerEntry{
+		id: workerID, groups: groups, wc: wc, busAddr: busAddr,
+		done: make(chan struct{}), stderr: stderrTail,
+		interpreter: interpreter, runtimePath: rtPath,
+	}
+	p.rt.workerStates.Store(workerID, entry)
 	p.startRespawnLooper(workerID, wc, allSpecs)
 	go func() {
-		if err := cmd.Wait(); err != nil && ctx.Err() == nil {
+		err := cmd.Wait()
+		entry.markExited(err)
+		if err != nil && ctx.Err() == nil {
 			p.logger.Fields("worker", workerID, "pid", cmd.Process.Pid, "error", err).Warn("worker process exited")
 		}
 	}()

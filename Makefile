@@ -47,12 +47,14 @@ all: test
 
 # ─── Standard Go tests (race detector, all packages) ─────────────────────────
 # Redis and NATS bus tests skip automatically when the service is not running.
+# The timeout is generous because -race slows the subprocess and probe tests by
+# roughly an order of magnitude.
 go-test:
-	go test -race -count=1 ./...
+	go test -count=1 ./... -race -timeout 900s -cover -v
 
 # Unit tests only — no external services, no Python, no models:
 go-test-unit:
-	go test -race -count=1 -run "^Test[^(Redis|NATS|Real)]" ./...
+	go test -count=1 ./... -race -timeout 900s -run "^Test[^(Redis|NATS|Real)]"
 
 # ─── Coordination backends (Redis + NATS) ─────────────────────────────────────
 # The cluster and coord tests skip themselves when nothing answers on the port.

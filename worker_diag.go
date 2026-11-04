@@ -43,8 +43,9 @@ func (e *workerEntry) markExited(err error) {
 	e.doneOnce.Do(func() { close(e.done) })
 }
 
-// exitState reports whether the process ended and, if so, how.
-func (e *workerEntry) exitState() (exited bool, err error, stderr string) {
+// exitState reports whether the process ended and, if so, how it ended and what
+// it last wrote to stderr. The error is last, as staticcheck requires.
+func (e *workerEntry) exitState() (exited bool, stderr string, err error) {
 	select {
 	case <-e.done:
 		e.mu.Lock()
@@ -52,9 +53,9 @@ func (e *workerEntry) exitState() (exited bool, err error, stderr string) {
 		if e.stderr != nil {
 			stderr = e.stderr.String()
 		}
-		return true, e.exitErr, stderr
+		return true, stderr, e.exitErr
 	default:
-		return false, nil, ""
+		return false, "", nil
 	}
 }
 
@@ -96,7 +97,7 @@ func (p *Pepper) allSpawnedWorkersDead(workerIDs []string) (bool, error) {
 		if !ok || entry.done == nil {
 			continue // not a spawned process (Go, adapter, CLI runtimes)
 		}
-		exited, err, stderr := entry.exitState()
+		exited, stderr, err := entry.exitState()
 		if !exited {
 			return false, nil
 		}
@@ -134,7 +135,7 @@ func (p *Pepper) bootFailure(workerIDs []string, cause error) error {
 			state += fmt.Sprintf(" (interpreter %s, runtime %s)", entry.interpreter, entry.runtimePath)
 		}
 		if entry.done != nil {
-			if exited, err, stderr := entry.exitState(); exited {
+			if exited, stderr, err := entry.exitState(); exited {
 				state += " — it exited"
 				if err != nil {
 					state += ": " + err.Error()

@@ -29,6 +29,10 @@ Redis response routing (pepper.res.*):
   inline comment in _RedisTransport.send_frame for the queue name format.
 """
 
+# Python 3.9 evaluates annotations at class-body time, where `bytes | None` is a
+# TypeError; deferring them keeps the module importable on the system Python.
+from __future__ import annotations
+
 SEND_TIMEOUT_S: float = 5.0  # socket send timeout used by Mula and Redis transports
 
 import asyncio

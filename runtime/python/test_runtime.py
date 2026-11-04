@@ -3,6 +3,8 @@ Integration tests for runtime.py using a mock TCP router.
 Run with: python -m pytest internal/runtime/python/test_runtime.py -v
 """
 
+from __future__ import annotations
+
 import json
 import os
 import socket

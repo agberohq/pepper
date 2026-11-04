@@ -3,6 +3,8 @@ package inspect
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -94,8 +96,14 @@ func TestNewQueryTimeout(t *testing.T) {
 				t.Errorf("queryTimeout = %v, want %v", ins.queryTimeout, tc.want)
 			}
 			// The bound address keeps its parameters so clients see them.
-			if got := ins.Addr(); got != raw {
-				t.Errorf("Addr() = %q, want %q", got, raw)
+			// Address.String() always uses forward slashes, so normalise the
+			// expected value on Windows before comparing.
+			want := raw
+			if runtime.GOOS == "windows" {
+				want = strings.ReplaceAll(want, "\\", "/")
+			}
+			if got := ins.Addr(); got != want {
+				t.Errorf("Addr() = %q, want %q", got, want)
 			}
 			if _, perr := insaddr.Parse(ins.Addr()); perr != nil {
 				t.Fatalf("Addr() no longer parses: %v", perr)

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,14 @@ import (
 	"github.com/agberohq/pepper/internal/registry"
 	"github.com/agberohq/pepper/runtime/cli"
 )
+
+var exeExt = ""
+
+func init() {
+	if runtime.GOOS == "windows" {
+		exeExt = ".exe"
+	}
+}
 
 // TestCoordConstructorsCompile pins the public shape of the cluster coord
 // constructors. They are thin wrappers over internal/coord, which external users
@@ -90,7 +99,7 @@ func TestCompiledPluginThroughCLIWorker(t *testing.T) {
 
 	dir := t.TempDir()
 	src := filepath.Join(dir, "plugin.go")
-	bin := filepath.Join(dir, "echo-plugin")
+	bin := filepath.Join(dir, "echo-plugin"+exeExt)
 
 	// --describe prints the capability list; --invoke runs one call over JSON
 	// stdin/stdout. The invocation it declares points at its own binary.
